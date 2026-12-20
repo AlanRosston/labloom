@@ -1,11 +1,12 @@
-import { type FailureInfo } from "../../../shared/failure";
+import { definitions } from "../../../shared/settings/definitions";
+import { type AnnotationInput } from "../../../shared/types/papers";
 
 export type ReaderSource = {
     kind: "data";
     data: Uint8Array;
 };
 
-export const scalePresets = ["auto", "page-actual", "page-width", "page-fit"] as const;
+export const scalePresets = definitions.papers.pdfScale.options;
 export type ReaderScalePreset = typeof scalePresets[number];
 export type ReaderScale = number | ReaderScalePreset;
 
@@ -21,11 +22,17 @@ export type ReaderViewState = {
     top: number;
 };
 
-export type ReaderError = FailureInfo;
 
 export type ReaderFindStatus =
     | { kind: "idle" }
     | { kind: "pending" }
-    | { kind: "found"; current: number; total: number; wrapped: boolean }
+    | {
+        kind: "found";
+        current: number;
+        total: number;
+        wrapped: boolean;
+    }
     | { kind: "not-found" }
     | { kind: "no-text" };
+export type ReaderAnchor = Pick<AnnotationInput, "pageNumber" | "rectangles">;
+export type ReaderAnchorGeometry = { anchor: ReaderAnchor; target: DOMRect; viewport: DOMRect };

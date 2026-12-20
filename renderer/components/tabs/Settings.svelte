@@ -1,126 +1,405 @@
-<section class="workspace-page">
-    <header class="page-heading"><div><h1>偏好设置</h1><p>让这个小小的知识花园，更合你的心意。</p></div><span class="badge">保存在本机，所有工作区通用</span></header>
-    <section class="paper-card settings-card">
-        <h2><Icon name="settings" size={20} />外观与阅读</h2>
-        <div class="setting-row"><div><label for="language">{t("language.label")}</label><p>{t("language.hint")}</p></div><select id="language" disabled={!appearance.loaded || appearance.saving} bind:value={appearance.language} onchange={saveAppearance}><option value="zh-CN">简体中文</option><option value="en">English</option></select></div>
-        <div class="setting-row"><div><strong>暖纸主题</strong><p>奶油色纸张、柔和配色与手绘小植物。</p></div><select aria-label="主题" disabled={!appearance.loaded || appearance.saving} bind:value={appearance.theme} onchange={saveAppearance}><option value="light">暖纸浅色</option><option value="dark">夜间花园</option><option value="system">跟随系统</option></select></div>
-        <div class="setting-row"><div><label for="reading-size">正文字号</label><p>应用于订阅摘要与页面编辑器。</p></div><select id="reading-size" disabled={!appearance.loaded || appearance.saving} bind:value={appearance.readingSize} onchange={saveAppearance}><option value={14}>小，14 px</option><option value={16}>标准，16 px</option><option value={18}>大，18 px</option></select></div>
-        <div class="setting-row"><div><label for="motion">轻量动效</label><p>按钮悬停的轻微位移。也会遵循系统的减少动态效果设置。</p></div><input id="motion" type="checkbox" disabled={!appearance.loaded || appearance.saving} bind:checked={appearance.motion} onchange={saveAppearance} /></div>
-        <div class="setting-row">
-            <div><label for="time-zone">时区</label><p>用于日期时间的显示、输入、搜索和日历分组。</p></div>
-            <div class="zone-picker">
-                <input type="search" aria-label="筛选时区" placeholder="筛选时区" bind:value={zoneFilter} />
-                <select id="time-zone" disabled={!appearance.loaded || appearance.saving} bind:value={appearance.timeZone} onchange={changeZone}>
-                    <option value="system">跟随系统</option>
-                    {#each zones as name (name)}<option value={name}>{name}</option>{/each}
-                </select>
+<div class="settings" bind:this={root}>
+    <div class="search">
+        <Input
+            search
+            label={t("settings.search")}
+            placeholder={t("settings.search")}
+            clearLabel={t("settings.clear")}
+            value={query}
+            oninput={filter}
+            inputProps={{ "data-view-find": true }}
+        />
+        {#if preferences.error}
+            <div class="save-error">
+                <div>{message(preferences.error)}</div>
+                <Button disabled={preferences.saving} onclick={() => preferences.loaded ? savePreferences() : loadAppearance()}>{t("dialog.retry")}</Button>
             </div>
+        {/if}
+    </div>
+    <div class="body">
+        <nav>
+            {#each groups as group (group.id)}
+                <ListRow title={group.title} selected={current === group.id} onclick={() => jump(group.id)} />
+            {/each}
+        </nav>
+        <div class="results" bind:this={viewport} onscroll={syncCategory}>
+            {#each groups as group (group.id)}
+                <section data-category={group.id}>
+                    <h2>{group.title}</h2>
+                    {#each group.fields as field (field.key)}
+                        {@const value = field.value()}
+                        {@const modified = value !== field.initial}
+                        <div class="field" class:modified data-setting={field.key}>
+                            <div class="name">
+                                {field.name}
+                                {#if modified}
+                                    <IconButton
+                                        icon="undo"
+                                        label={t("settings.reset", { value: field.initialText })}
+                                        onclick={() => {
+                                            if (field.key === "limit") clearLimit();
+                                            void change(field, field.initial);
+                                        }}
+                                    />
+                                {/if}
+                            </div>
+                            {#if typeof value === "boolean"}
+                                <Checkbox label={field.hint} checked={value} disabled={!preferences.loaded} onchange={field.change} />
+                            {:else}
+                                <div class="hint">{field.hint}</div>
+                                <div class="control" class:limit={field.key === "limit"}>
+                                    {#if field.key === "timeZone"}
+                                        <Combobox
+                                            label={field.name}
+                                            options={zones}
+                                            bind:value={() => String(value), () => {}}
+                                            disabled={!preferences.loaded}
+                                            onchange={zone => void change(field, zone)}
+                                        />
+                                    {:else if field.key === "dateReminderTime"}
+                                        <Input
+                                            label={field.name}
+                                            type="time"
+                                            value={timeText ?? String(value)}
+                                            disabled={!preferences.loaded}
+                                            oninput={text => timeText = text}
+                                            inputProps={{ step: 60, onblur: () => timeText = null }}
+                                            onchange={text => void change(field, text).finally(() => timeText = null)}
+                                        />
+                                    {:else if field.key === "intervalMinutes"}
+                                        <RefreshInterval minutes={Number(value)} disabled={!preferences.loaded} onchange={field.change} />
+                                    {:else if field.key === "limit"}
+                                        <Input
+                                            label={field.name}
+                                            placeholder={t("settings.unlimited")}
+                                            invalid={invalidLimit}
+                                            disabled={!preferences.loaded}
+                                            value={limitText ?? String(value ?? "")}
+                                            oninput={text => {
+                                                limitText = text;
+                                                invalidLimit = false;
+                                            }}
+                                            inputProps={{ inputmode: "numeric", onblur: () => applyLimit(field), onkeydown: event => limitKeys(event, field) }}
+                                        />
+                                        {#if invalidLimit}<div class="error">{t("settings.invalidHistoryLimit")}</div>{/if}
+                                    {:else}
+                                        <Select
+                                            label={field.name}
+                                            options={field.options}
+                                            value={String(value)}
+                                            disabled={!preferences.loaded}
+                                            onchange={text => field.change(typeof value === "number" ? Number(text) : text)}
+                                        />
+                                    {/if}
+                                </div>
+                            {/if}
+                        </div>
+                    {/each}
+                    {#if group.id === "keybindings"}
+                        <div class="field">
+                            <div class="hint">{t("settings.keybindingsHint")}</div>
+                            <Button onclick={() => openDestination("keybindings")}>{t("command.keybindings")}</Button>
+                        </div>
+                    {:else if group.id === "workspace"}
+                        <div class="field">
+                            {#if workspace}
+                                <div class="name">{workspace.name}</div>
+                                <div class="hint">{t("settings.workspaceHint")}</div>
+                                <div class="path">{workspace.path}</div>
+                                <Button onclick={showFolder}>{folderLabel}</Button>
+                                {#if workspaceError}<div class="error">{message(workspaceError)}</div>{/if}
+                            {:else}
+                                <div class={workspaceError ? "error" : "hint"}>{workspaceError ? message(workspaceError) : t("settings.workspaceLoading")}</div>
+                            {/if}
+                        </div>
+                    {/if}
+                </section>
+            {:else}
+                <div class="empty">{t("settings.empty")}</div>
+            {/each}
         </div>
-        <div class="reading-preview"><p>一个好问题，是知识开始生长的地方。</p></div>
-        {#if appearance.saving}<p role="status">正在保存偏好设置…</p>{/if}
-        {#if appearance.error}<div class="notice error" role="alert">{message(appearance.error)} <button class="button" disabled={appearance.saving} onclick={() => appearance.loaded ? saveAppearance() : loadAppearance()}>{t("dialog.retry")}</button></div>{/if}
-    </section>
-    <section class="paper-card settings-card">
-        <h2><Icon name="library" size={20} />当前工作区</h2>
-        {#if workspace}<div class="setting-row"><div><strong>{workspace.name}</strong><p class="path">{workspace.path}</p></div><span class="badge">本地文件夹</span></div>{:else}<p class="notice" role="status">{workspaceError ? message(workspaceError) : "正在读取工作区信息…"}</p>{/if}
-    </section>
-</section>
+    </div>
+</div>
 
 
 <style>
-    .settings-card {
-        padding: 24px;
-        margin-bottom: 25px;
-    }
-    h2 {
+    .settings {
         display: flex;
-        align-items: center;
-        gap: 10px;
-        margin: 0 0 10px;
-        font-size: 16px;
-    }
-    .setting-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        flex-wrap: wrap;
-        gap: 20px;
-        padding: 22px 0;
-        border-bottom: 1px dashed var(--c-line);
-    }
-    .setting-row > div:first-child {
+        flex-direction: column;
+        height: 100%;
         min-width: 0;
+        container-type: inline-size;
+        background: var(--ui-surface-window);
+        color: var(--ui-text);
+        font-size: var(--ui-font-body);
+        user-select: none;
+    }
+    .search {
+        padding: var(--ui-space-4);
+    }
+    .body {
+        display: flex;
+        min-height: 0;
         flex: 1;
     }
-    strong, label {
-        font-size: 13px;
-        font-weight: 800;
+    nav {
+        display: flex;
+        flex-direction: column;
+        flex: none;
+        width: 15em;
+        padding-inline: var(--ui-space-4);
+        background: var(--ui-surface-window);
+        overflow: auto;
+        border-inline-end: var(--ui-stroke) solid var(--ui-divider);
     }
-    p {
-        margin: 7px 0 0;
-        color: var(--c-muted);
-        font-size: 12px;
-        line-height: 1.7;
+    nav :global(.ui-row) {
+        flex: none;
     }
-    select, .zone-picker input {
-        padding: 9px 12px;
-        border: 1px solid var(--c-tab-header-border);
-        border-radius: 8px;
-        background: var(--c-paper);
-        font-size: 12px;
+    @container (width < 620px) {
+        nav {
+            display: none;
+        }
     }
-    input[type="checkbox"] {
-        width: 20px;
-        height: 20px;
-        accent-color: var(--c-accent);
-    }
-    .zone-picker { display: flex; flex-wrap: wrap; gap: 8px; }
-    .zone-picker input { width: 10em; }
-    .zone-picker select { width: 20em; max-width: 100%; }
-    .reading-preview {
-        padding: 22px;
-        margin-top: 20px;
-        border: 1px solid var(--c-line);
-        border-radius: 10px;
-        background: var(--c-cream);
-    }
-    .reading-preview p {
-        color: var(--c-ink);
-        font-size: var(--reading-font-size, 16px);
-    }
-    .path {
+    .results {
+        flex: 1;
+        min-width: 0;
+        overflow: auto;
+        overflow-anchor: none;
+        padding-inline: var(--ui-space-4);
+        padding-block-end: var(--ui-space-6);
         overflow-wrap: anywhere;
+    }
+    section + section {
+        margin-block-start: var(--ui-space-5);
+    }
+    h2 {
+        margin: 0;
+        padding: var(--ui-space-2) var(--ui-space-4);
+        font-size: var(--ui-font-title);
+        font-weight: 600;
+    }
+    .field, .empty {
+        padding: var(--ui-space-3) var(--ui-space-4);
+        position: relative;
+    }
+    .field:hover, .field:focus-within {
+        background: var(--ui-hover);
+    }
+    .modified::before {
+        content: "";
+        position: absolute;
+        inset: var(--ui-space-3) auto var(--ui-space-3) 0;
+        width: var(--ui-space-1);
+        background: var(--ui-accent);
+    }
+    .name {
+        display: flex;
+        align-items: center;
+        gap: var(--ui-space-2);
+        min-height: var(--ui-button-height);
+        font-weight: 600;
+    }
+    .field:not(:hover, :focus-within) .name :global(.ui-icon-button) {
+        opacity: 0;
+    }
+    .hint, .path, .field :global(.ui-check), .empty {
+        color: var(--ui-text-secondary);
+        font-size: var(--ui-font-body);
+    }
+    .field :global(.ui-check) {
+        text-align: start;
+        height: auto;
+        min-height: var(--ui-button-height);
+    }
+    .path, .settings :global(input) {
         user-select: text;
+    }
+    .control, .field > :global(.ui-control), .error, .save-error {
+        margin-top: var(--ui-space-2);
+    }
+    .field > :global(.ui-control) {
+        white-space: normal;
+        height: auto;
+        min-height: var(--ui-button-height);
+        max-width: 100%;
+    }
+    .control {
+        width: min(18em, 100%);
+    }
+    .control :global(.ui-select), .settings :global(.ui-field) {
+        width: 100%;
+    }
+    .limit {
+        width: min(10em, 100%);
+    }
+    .error, .save-error {
+        color: var(--ui-text-danger);
+    }
+    .save-error {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: var(--ui-space-3);
     }
 </style>
 
 
 <script lang="ts">
     import { onMount } from "svelte";
+    import { isComposingKey, settingsShortcuts } from "../../../shared/content/commands";
+    import { resolveTimeZone } from "../../../shared/content/time";
+    import { definitions } from "../../../shared/settings/definitions";
     import { type Workspace } from "../../../shared/types/startup";
-    import Icon from "../utils/Icon.svelte";
-    import { appearance, loadAppearance, saveAppearance } from "../layout/preferences.svelte";
+    import { platform } from "../../keys";
+    import { openDestination } from "../layout/navigation";
+    import { values, loadAppearance, preferences, savePreferences } from "../layout/preferences.svelte";
     import { message, t, failure, type ErrorValue } from "../../i18n.svelte";
+    import { ask } from "../Knowledge/confirmation.svelte";
+    import { perform } from "../Knowledge/feedback.svelte";
+    import { categories, categoryName, rows } from "./settingsRows";
+    import Button from "../base/Button.svelte";
+    import Checkbox from "../base/Checkbox.svelte";
+    import Combobox from "../base/Combobox.svelte";
+    import IconButton from "../base/IconButton.svelte";
+    import Input from "../base/Input.svelte";
+    import RefreshInterval from "../Feed/RefreshInterval.svelte";
+    import ListRow from "../base/ListRow.svelte";
+    import Select from "../base/Select.svelte";
 
-    const commonZones = ["UTC", "Asia/Shanghai", "Asia/Hong_Kong", "Asia/Taipei", "Asia/Singapore", "Asia/Tokyo", "Europe/London", "Europe/Paris", "America/New_York", "America/Los_Angeles", "Australia/Sydney"];
-    const availableZones = [...new Set([...commonZones, ...Intl.supportedValuesOf("timeZone")])];
-    let zoneFilter = $state("");
-    const zones = $derived([...new Set([...availableZones, appearance.timeZone])].filter(name =>
-        name !== "system" && (name === appearance.timeZone || name.toLowerCase().includes(zoneFilter.trim().toLowerCase()))));
-
-    function changeZone(): void {
-        zoneFilter = "";
-        void saveAppearance();
+    const folderLabel = $derived(t(`settings.folder.${platform}`));
+    async function showFolder(): Promise<void> {
+        workspaceError = "";
+        try {
+            await window.api.workspace.showFolder();
+        }
+        catch (error) {
+            workspaceError = failure(error);
+        }
     }
 
+    const supportedZones = Intl.supportedValuesOf("timeZone");
+    let systemZone = $state(resolveTimeZone("system"));
+    const zones = $derived([
+        { value: "system", label: t("settings.system"), detail: systemZone },
+        ...[...new Set(["UTC", ...supportedZones, values.appearance.timeZone])].filter(name => name !== "system").sort()
+            .map(name => ({ value: name, label: name }))
+    ]);
+    let limitText = $state<string | null>(null);
+    let invalidLimit = $state(false);
+    let timeText = $state<string | null>(null);
     let workspace = $state<Workspace | null>(null);
     let workspaceError = $state<ErrorValue>("");
+    let query = $state("");
+    let root: HTMLDivElement;
+    let viewport: HTMLDivElement;
+    let current = $state<string>(categories[0]);
+    let pinned: number | undefined;
+    const entries = $derived(rows.map(row => ({ ...row, ...row.describe() })));
+    const groups = $derived.by(() => {
+        const words = query.trim().toLowerCase().split(/\s+/);
+        const matches = (...parts: string[]): boolean => {
+            const text = parts.join(" ").toLowerCase();
+            return words.every(word => text.includes(word));
+        };
+        return categories.flatMap(id => {
+            const title = categoryName(id);
+            const fields = entries.filter(item => {
+                if (item.category !== id) return false;
+                const options = item.key === "timeZone" ? zones : item.options;
+                return matches(title, item.name, item.hint, ...options.map(option => option.label));
+            });
+            const showAction = id === "keybindings" && matches(title, t("settings.keybindingsHint"), t("command.keybindings"))
+                || id === "workspace" && matches(title, folderLabel, t("settings.workspaceHint"), workspace?.name ?? "", workspace?.path ?? "");
+            return fields.length || showAction ? [{ id, title, fields }] : [];
+        });
+    });
+
+    function filter(text: string): void {
+        query = text;
+        pinned = undefined;
+        viewport.scrollTop = 0;
+        current = groups[0]?.id ?? "";
+    }
+
+    function jump(id: string): void {
+        const section = viewport.querySelector<HTMLElement>(`[data-category="${id}"]`);
+        if (!section) return;
+        viewport.scrollTop += section.getBoundingClientRect().top - viewport.getBoundingClientRect().top;
+        pinned = viewport.scrollTop;
+        current = id;
+    }
+
+    function syncCategory(): void {
+        if (!viewport || pinned === viewport.scrollTop || !viewport.clientHeight) return;
+        pinned = undefined;
+        const top = viewport.getBoundingClientRect().top + 1;
+        const active = [...viewport.querySelectorAll<HTMLElement>("section")].findLast(section => section.getBoundingClientRect().top <= top);
+        current = active?.dataset.category ?? groups[0]?.id ?? "";
+    }
+
     onMount(() => {
+        const refreshZone = (): void => {
+            systemZone = resolveTimeZone("system");
+        };
+        const escape = (event: KeyboardEvent): void => {
+            if (event.key !== "Escape" || !query || event.defaultPrevented || isComposingKey(event)) return;
+            if (event.target instanceof Node && root.contains(event.target)) {
+                event.preventDefault();
+                filter("");
+            }
+        };
+        window.addEventListener("focus", refreshZone);
+        window.addEventListener("keydown", escape);
         void window.api.startup.getState().then(state => {
             if (state.status === "ready") workspace = state.workspace;
             else workspaceError = { kind: "workspace-not-ready" };
         }).catch(error => {
             workspaceError = failure(error);
         });
+        return () => {
+            window.removeEventListener("focus", refreshZone);
+            window.removeEventListener("keydown", escape);
+        };
     });
+
+    function clearLimit(): void {
+        limitText = null;
+        invalidLimit = false;
+    }
+
+    /** Asks first when saving the value would drop undo records or expire reminders. */
+    async function change(field: typeof rows[number], value: string | number | boolean | null): Promise<void> {
+        if (field.key !== "limit" && field.key !== "timeZone" && field.key !== "dateReminderTime") {
+            field.change(value);
+            return;
+        }
+        if (value === "" || value === field.value()) return;
+        await perform(async () => {
+            const patch = field.patch(value);
+            let response = await window.api.settings.change(patch);
+            while ("impact" in response) {
+                const { records, reminders } = response.impact;
+                const lines = [...records ? [t("settings.losesRecords", { count: records })] : [], ...reminders ? [t("settings.expiresReminders", { count: reminders })] : []];
+                if (lines.length && !await ask(() => t("settings.confirmChange"), () => lines.join("\n"), [], true)) return;
+                response = await window.api.settings.change(patch, response.token);
+            }
+            if (!response.result.success) throw response.result.error;
+        });
+    }
+
+    function applyLimit(field: typeof rows[number]): void {
+        if (limitText === null) return;
+        const text = limitText.trim(), limit = text ? Number(text) : null;
+        invalidLimit = !definitions.history.limit.valid(limit) || !!text && !/^\d+$/.test(text);
+        if (invalidLimit) return;
+        clearLimit();
+        if (limit !== values.history.limit) void change(field, limit);
+    }
+
+    function limitKeys(event: KeyboardEvent, field: typeof rows[number]): void {
+        if (isComposingKey(event) || event.key !== settingsShortcuts.apply) return;
+        event.preventDefault();
+        event.stopPropagation();
+        applyLimit(field);
+    }
 </script>

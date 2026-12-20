@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { performance } from "node:perf_hooks";
 import { join } from "node:path";
-import { charactersFromTextContent, extractText, hitTest, lineRange, PDF_EXTRACTOR_VERSION, selectionRectangles, wordRange, type PdfCharacter } from "../shared/content/pdf-text";
+import { charactersFromTextContent, extractText, hitTest, lineRange, PDF_EXTRACTOR_VERSION, selectionRectangles, wordRange, type PdfCharacter } from "../shared/content/pdfText";
+import { regionRectangle } from "../renderer/components/Reader/regionSelection";
+import { highlightHits } from "../renderer/components/Reader/highlightHits";
 import { knownCoordinatePdf } from "./fixtures/pdf-text";
 
 const character = (text: string, x: number, y: number, width = 8, height = 12, baseline = y + 2): PdfCharacter => ({ text, rectangle: { x, y, width, height }, baseline });
@@ -29,7 +31,9 @@ test("PDF drag ranges merge by baseline and retain separate columns and dense li
     assert.equal(extractText(chars, rectangles), "abcd");
     assert.equal(hitTest(chars, 12, 24), 0);
     assert.equal(hitTest(chars, 100, 100), -1);
-    assert.equal(hitTest(chars, 12, 100, true), 0);
+    assert.equal(hitTest(chars, 3, 24, 12), 0);
+    assert.equal(hitTest(chars, -3, 24, 12), -1);
+    assert.equal(hitTest(chars, 12, 100, Infinity), 0);
     assert.deepEqual(lineRange(chars, 1), [0, 2]);
 });
 
@@ -76,8 +80,8 @@ test("patched pdf.js extracts actual glyph advances and pdf.js whitespace/EOL me
         assert.ok(PDF_EXTRACTOR_VERSION.includes("6.3.289"));
     }
     finally {
- await task.destroy();
-}
+        await task.destroy();
+    }
 });
 
 test("PDF 3000-character extraction and selection updates stay below 100ms P95", () => {
@@ -89,7 +93,7 @@ test("PDF 3000-character extraction and selection updates stay below 100ms P95",
         extractText(chars, rectangles);
         extraction.push(performance.now() - started);
         started = performance.now();
-        const end = hitTest(chars, 40 + iteration % 75 * 7, 760 - iteration % 40 * 16, true);
+        const end = hitTest(chars, 40 + iteration % 75 * 7, 760 - iteration % 40 * 16, Infinity);
         const selected = selectionRectangles(chars, 0, end);
         extractText(chars, selected);
         drag.push(performance.now() - started);
@@ -121,13 +125,55 @@ test("readable Helvetica highlight edges match actual canvas ink within two CSS 
                 for (let x = Math.max(0, Math.floor(left - 4)); x < Math.min(canvas.width, Math.ceil(right + 4)); x++) {
                     const index = (y * canvas.width + x) * 4;
                     if (pixels[index] < 180 && pixels[index + 1] < 180 && pixels[index + 2] < 180) {
-                        minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x + 1); maxY = Math.max(maxY, y + 1);
+                        minX = Math.min(minX, x);
+                        minY = Math.min(minY, y);
+                        maxX = Math.max(maxX, x + 1);
+                        maxY = Math.max(maxY, y + 1);
                     }
                 }
             }
             const error = Math.max(Math.abs(left - minX), Math.abs(top - minY), Math.abs(right - maxX), Math.abs(bottom - maxY));
             console.log(`Helvetica raster ${scale * 100}% ${rotation}deg: ${error.toFixed(6)} CSS px`);
             assert.ok(error <= 2, `raster ink discrepancy ${error} CSS px`);
+        }
+    }
+    finally {
+        await task.destroy();
+    }
+});
+
+test("overlapping highlight rectangles yield one choice per annotation", () => {
+    const rect = { x: 10, y: 20, width: 12, height: 10 };
+    const a = { id: "a", rectangles: [rect, { ...rect, x: 12 }] };
+    const b = { id: "b", rectangles: [{ ...rect, y: 19 }] };
+    const c = { id: "c", rectangles: [{ ...rect, x: 23 }] };
+    assert.deepEqual(highlightHits([a, b, c], 15, 23), [a, b]);
+    assert.deepEqual(highlightHits([a, b, c], 25, 23), [c]);
+    assert.deepEqual(highlightHits([a, b, c], 40, 45), []);
+});
+
+test("PDF region coordinates round-trip after saving at 100% in every rotation", async () => {
+    const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+    const task = getDocument({ data: knownCoordinatePdf(), standardFontDataUrl, useSystemFonts: false });
+    try {
+        const page = await (await task.promise).getPage(1);
+        for (const rotation of [0, 90, 180, 270]) {
+            const viewport = page.getViewport({ scale: 96 / 72, rotation });
+            const bounds = { left: 100, top: 80, width: Math.round(viewport.width), height: Math.round(viewport.height) };
+            const surface = { viewport, bounds };
+            const start = { x: bounds.left + 40, y: bounds.top + 70 };
+            const end = { x: bounds.left + bounds.width + 30, y: bounds.top - 50 };
+            const rect = regionRectangle(start, end, surface);
+            assert.ok(rect);
+            const saved = JSON.parse(JSON.stringify(rect)) as typeof rect;
+            const [x1, y1] = viewport.convertToViewportPoint(saved.x, saved.y);
+            const [x2, y2] = viewport.convertToViewportPoint(saved.x + saved.width, saved.y + saved.height);
+            const edges = [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)];
+            const expected = [40, 0, bounds.width, 70];
+            edges.forEach((edge, index) => assert.ok(Math.abs(edge - expected[index]) <= 2));
+            assert.equal(regionRectangle(start, { x: start.x + 3.9, y: start.y + 20 }, surface), null);
+            assert.equal(regionRectangle(start, { x: start.x + 20, y: start.y - 3.9 }, surface), null);
+            assert.ok(regionRectangle(start, { x: start.x + 4, y: start.y + 4 }, surface));
         }
     }
     finally {

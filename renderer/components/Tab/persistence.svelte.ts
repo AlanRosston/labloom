@@ -1,37 +1,61 @@
-import { record } from "../../../shared/attrs/values";
-import { tabState } from "./state.svelte";
-import { type TabState } from "./defs";
+import { copyData } from "../copyData";
+import * as i18n from "../../i18n.svelte";
+import * as confirmation from "../Knowledge/confirmation.svelte";
+import { destinationViews } from "../layout/navigation";
+import { recordFocusedTab } from "./api";
+import { getTabID, getGroupID } from "./ids";
+import * as state from "./state.svelte";
+import { restoreTabState } from "./restore";
+
+import { defaultExpandedGroups, recentPageLimit, type WorkspaceNavigation } from "../../../shared/settings/workspace";
+import { type UnsavedContent } from "../../../shared/workspace/unsaved";
+
+export const navigationState = $state<WorkspaceNavigation>({ expandedGroups: [...defaultExpandedGroups], recentPages: [] });
+type Layout = NonNullable<UnsavedContent["layout"]>;
+let savedLayout = "";
+
+function captureLayout(): Layout {
+    return { tabs: copyData(state.tabState), navigation: copyData(navigationState) };
+}
+export function pendingLayout(): Layout | undefined {
+    const layout = captureLayout();
+    return JSON.stringify(layout) === savedLayout ? undefined : layout;
+}
+
+export function recordOpen(id: string): void {
+    navigationState.recentPages = [{ id, openedAt: Date.now() }, ...navigationState.recentPages.filter(entry => entry.id !== id)].slice(0, recentPageLimit);
+}
+export function toggleGroup(key: string): void {
+    const groups = navigationState.expandedGroups;
+    navigationState.expandedGroups = groups.includes(key) ? groups.filter(item => item !== key) : [...groups, key];
+}
 
 export async function restoreTabs(): Promise<void> {
-    const state = await window.api.knowledge.loadTabs();
-    if (!record(state) || !Array.isArray(state.groups) || !state.groups.length || !record(state.layout)) return;
-    const groupIds: string[] = [], tabIds: string[] = [];
-    for (const group of state.groups) {
-        if (!record(group) || typeof group.id !== "string" || groupIds.includes(group.id) || !Array.isArray(group.tabs)) return;
-        groupIds.push(group.id);
-        for (const tab of group.tabs) {
-            if (record(tab) && tab.type === "reader-test") continue;
-            if (!record(tab) || typeof tab.id !== "string" || tabIds.includes(tab.id) || typeof tab.title !== "string" || !["page", "overview", "library", "papers", "calendar", "feed", "settings", "about", "attributes"].includes(String(tab.type)) || (tab.type === "page" && typeof tab.pageId !== "string")) return;
-            tabIds.push(tab.id);
-        }
-        const removedActive = group.tabs.some(tab => record(tab) && tab.type === "reader-test" && tab.id === group.activeTabId);
-        const tabs = group.tabs.filter(tab => !record(tab) || tab.type !== "reader-test");
-        group.tabs = tabs;
-        if (removedActive) group.activeTabId = tabs[0]?.id ?? null;
-        if (group.activeTabId !== null && !tabs.some(tab => tab.id === group.activeTabId)) return;
+    const [tabs, navigation] = await Promise.all([window.api.workspace.loadTabs(), window.api.workspace.loadNavigation()]);
+    Object.assign(navigationState, navigation);
+    const restored = restoreTabState(tabs);
+    if (restored) Object.assign(state.tabState, restored);
+    else {
+        const id = getGroupID(), tab = { id: getTabID(), view: copyData(destinationViews.overview) };
+        Object.assign(state.tabState, { groups: [{ id, tabs: [tab], activeTabId: tab.id }], focusedGroupId: id, layout: { type: "group", groupId: id } });
     }
-    const leaves: string[] = [];
-    function validLayout(node: unknown, depth = 0): boolean {
-        if (!record(node) || depth > 32) return false;
-        if (node.type === "group") {
-            leaves.push(String(node.groupId));
-            return groupIds.includes(String(node.groupId));
-        }
-        return node.type === "split" && ["horizontal", "vertical"].includes(String(node.direction)) && typeof node.ratio === "number" && node.ratio >= 0.1 && node.ratio <= 0.9 && Array.isArray(node.children) && node.children.length === 2 && node.children.every(child => validLayout(child, depth + 1));
-    }
-    if (!validLayout(state.layout) || leaves.some((id, index) => leaves.indexOf(id) !== index) || leaves.length !== groupIds.length || !groupIds.includes(String(state.focusedGroupId))) return;
-    Object.assign(tabState, state as TabState);
+    recordFocusedTab();
+    savedLayout = JSON.stringify(captureLayout());
 }
-export function persistTabs(): Promise<void> {
-    return window.api.knowledge.saveTabs($state.snapshot(tabState));
+export async function persistTabs(layout = captureLayout()): Promise<void> {
+    await window.api.workspace.saveTabs(layout.tabs, layout.navigation);
+    savedLayout = JSON.stringify(layout);
+}
+
+export function canClearHistory(): boolean {
+    return navigationState.recentPages.length > 0 || state.tabNavigation.entries.length > 1;
+}
+export async function clearHistory(): Promise<void> {
+    if (!await confirmation.ask(() => i18n.t("shell.clearHistory"), () => i18n.t("shell.clearHistoryImpact"), [], true)) return;
+    const layout = captureLayout();
+    layout.navigation.recentPages = [];
+    await persistTabs(layout);
+    navigationState.recentPages = [];
+    Object.assign(state.tabNavigation, { entries: [], cursor: -1 });
+    recordFocusedTab();
 }

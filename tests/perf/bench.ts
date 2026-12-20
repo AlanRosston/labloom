@@ -1,7 +1,11 @@
+import * as history from "../../main/knowledge/history";
+import * as settings from "../../main/settings/store";
+import { protectedChange } from "../../main/settings/impact";
+import { pageHistory } from "../support/history";
+import { session, type Knowledge } from "../support/session";
 import { fixture, seedLargePage, type SeedPage } from "./fixture";
 import assert from "node:assert/strict";
 import { cpus, platform, release } from "node:os";
-import { KnowledgeService } from "../../main/knowledge/service";
 import { payload } from "../../shared/content/blocks";
 import { type CommitResult } from "../../shared/types/content";
 
@@ -25,15 +29,15 @@ function measure(label: string, limit: number, prepare: (round: number) => Sampl
     if (p95 > limit) exceeded = true;
 }
 
-function prepareText(service: KnowledgeService, pageId: string, round: number) {
+function prepareText(service: Knowledge, pageId: string, round: number) {
     const page = service.get(pageId), block = page.blocks[page.children[0]];
     const value = { ...block, payload: payload("paragraph", "Edited " + round) };
-    return (token?: string): CommitResult => service.commitEdit({ pageId, tabId: "perf", batch: round, blocks: [value] }, token);
+    return (token?: string): CommitResult => service.commitEdit({ pageId, batch: round, blocks: [value] }, pageHistory(pageId), token);
 }
 
-function prepareDeletion(service: KnowledgeService, pageId: string) {
+function prepareDeletion(service: Knowledge, pageId: string) {
     const page = service.get(pageId), blockId = page.children[0];
-    return (token?: string): CommitResult => service.deleteBlock({ pageId, blockId, tabId: "perf" }, token);
+    return (token?: string): CommitResult => service.deleteBlock({ pageId, blockId }, pageHistory(pageId), token);
 }
 
 function confirmed(operation: (token?: string) => CommitResult, recycled: number): Sample {
@@ -60,7 +64,8 @@ function workspaceScale(): void {
         measure("A | read ordinary page", 10, () => () => assert.equal(service.get(target).children.length, 9));
         measure("A | first page of list", 20, () => () => assert.equal(service.list({ limit: 30 }).items.length, 30));
         measure("A | keyword, 100 matching pages", 1000, () => () => {
-            const result = service.list({ keyword: "quasar", limit: 30 });
+            const result = service.searchPages("quasar", 0, 30);
+            assert.ok(result.items.every(page => page.match.field === "body" && page.match.snippet === "quasar"));
             assert.equal(result.items.length, 30);
             assert.equal(result.total, 100);
         });
@@ -85,13 +90,13 @@ function workspaceScale(): void {
         });
     }
     finally {
-        sql.close();
+        session.close();
     }
 }
 
 function largePage(): void {
     const data = fixture();
-    const { sql, service } = data;
+    const { service } = data;
     try {
         const large = seedLargePage(data);
         measure("B | read 10000-block page", 300, () => () => assert.equal(service.get(large.id).children.length, 9999));
@@ -101,7 +106,52 @@ function largePage(): void {
         });
     }
     finally {
-        sql.close();
+        session.close();
+    }
+}
+
+async function historyScale(): Promise<void> {
+    const { sql, service, makePage } = fixture();
+    try {
+        settings.initialize(session.getPath());
+        const pages = sql.transaction(() => Array.from({ length: 100 }, (_, index) => makePage(index === 0 ? 10000 : 2, "History")))();
+        const edits = pages.map(page => {
+            const block = service.readObjects(page.id, [page.children[0]]).blocks[0], source = pageHistory(page.id);
+            return (round: number): CommitResult => service.commitEdit({ pageId: page.id, batch: round,
+                blocks: [{ ...block, payload: payload("paragraph", "History " + round) }] }, source);
+        });
+        for (let i = 0; i < 10000; i++) assert.equal(edits[i % 100](i).status, "saved");
+        const source = pageHistory(pages[0].id);
+        measure("History | edit one block on a 10000-block page with 10000 records", 30, round =>
+            () => assert.equal(edits[0](10000 + round).status, "saved"));
+        measure("History | undo one block on the same page", 30, () =>
+            () => assert.equal(history.apply(source, "undo").status, "saved"));
+        const patch = { history: { limit: 100 } };
+        const preview = protectedChange(patch);
+        assert.ok("token" in preview && preview.impact.records > 0);
+        const start = performance.now();
+        const change = protectedChange(patch, preview.token);
+        assert.ok("result" in change && change.result.success);
+        // History observes the durable limit, so include persistence in the measurement.
+        const saved = await settings.flush(change.result.snapshot.settingsRevision);
+        const elapsed = performance.now() - start;
+        assert.ok(saved.success);
+        console.log("History | trim to 100 records", elapsed.toFixed(2), "ms | limit 50", elapsed <= 50 ? "PASS" : "FAIL");
+        if (elapsed > 50) exceeded = true;
+        // Count retained records by redoing to the end and undoing to the start of each page.
+        let retained = 0;
+        for (const page of pages) {
+            const tree = pageHistory(page.id);
+            while (history.state(tree).canRedo) history.apply(tree, "redo");
+            while (history.state(tree).canUndo) {
+                history.apply(tree, "undo");
+                retained++;
+            }
+        }
+        assert.equal(retained, 100);
+    }
+    finally {
+        session.close();
     }
 }
 
@@ -130,7 +180,7 @@ function retentionGraph(): void {
         });
     }
     finally {
-        sql.close();
+        session.close();
     }
 }
 
@@ -145,14 +195,18 @@ function probes(): void {
         for (const keyword of ["tags", "true", "2026", "modified"]) console.log("Probe | search", keyword, "matched", service.list({ keyword }).total, "of 2 pages");
     }
     finally {
-        sql.close();
+        session.close();
     }
 }
 
 console.log(platform(), release(), cpus()[0].model, "Electron", process.versions.electron);
 console.log("Warm database | 1 warm-up +", samples, "samples per measurement | nearest-rank percentiles | timings exclude fixture creation and the confirmation dialog/preview.");
-workspaceScale();
-largePage();
-retentionGraph();
-probes();
-if (exceeded) process.exitCode = 1;
+async function run(): Promise<void> {
+    workspaceScale();
+    largePage();
+    await historyScale();
+    retentionGraph();
+    probes();
+    if (exceeded) process.exitCode = 1;
+}
+void run();

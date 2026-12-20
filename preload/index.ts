@@ -1,97 +1,74 @@
-import { contextBridge, ipcRenderer } from "electron";
-import type { AppAPI } from "../shared/app";
-import type { BridgeAPI } from "../shared/failure";
-import { appChannels, appearanceChannels, feedChanged, feedChannels, startupChannels } from "../shared/ipc";
-import { knowledgeChannels, knowledgeChanged, saveBeforeClose, saveBeforeCloseReply } from "../shared/ipc";
+import { contextBridge, ipcRenderer, webFrame, webUtils } from "electron";
+import { type Channels, type InvokeKeys } from "../shared/ipc/contract";
+import { hostPlatform } from "../shared/app/hostPlatform";
+import { type SaveAction } from "../shared/workspace/unsaved";
+import { workspaceRecovery, workspaceTransfer } from "../shared/startup/ipc";
+import { saveReleased } from "../shared/app/ipc";
+import { appChannels, appQueryChannels, attachmentProgress, beforeQuit, nativeCommand, spelling, feedChanged, operationsChanged, operationsChannels, packageChannels, savedViewsChanged, historyChanged, pagesChanged, pageRepeatsDue, settingsChanged, openReminderPage, pagesChannels, attachmentsChannels, attributesChannels, historyChannels, papersChannels, timersChannels, workspaceChannels, settingsChannels, startupChannels, feedChannels, type AppAPI, type AppCommands, type AppQueries, type BridgeAPI } from "../shared/ipc";
 
-// The renderer only gets this typed bridge, never ipcRenderer itself.
+const documentId = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+
+function send(channel: string, ...args: unknown[]): void {
+    ipcRenderer.send(channel, documentId, ...args);
+}
+function methods<API>(channels: Record<keyof API, string>, call: (channel: string, ...args: unknown[]) => unknown): API {
+    return Object.fromEntries(Object.entries<string>(channels).map(([key, channel]) => [key, (...args: unknown[]) => call(channel, ...args)])) as API;
+}
+function invokes<API>(channels: Channels<API>): Pick<BridgeAPI<API>, InvokeKeys<API>> {
+    return methods(channels, (channel, ...args) => ipcRenderer.invoke(channel, documentId, ...args));
+}
+function subscribe<Args extends unknown[]>(channel: string, listener: (...args: Args) => void): () => void {
+    const handler = (_event: unknown, ...args: Args): void => listener(...args);
+    ipcRenderer.on(channel, handler);
+    return () => ipcRenderer.removeListener(channel, handler);
+}
+
+const { beforeQuitResult, ...commands } = appChannels;
 const api: BridgeAPI<AppAPI> = {
-    openDevTools: () => ipcRenderer.send(appChannels.openDevTools),
-    knowledge: {
-        list: (...args) => ipcRenderer.invoke(knowledgeChannels.list, ...args),
-        listUpdates: (...args) => ipcRenderer.invoke(knowledgeChannels.listUpdates, ...args),
-        get: (...args) => ipcRenderer.invoke(knowledgeChannels.get, ...args),
-        create: (...args) => ipcRenderer.invoke(knowledgeChannels.create, ...args),
-        readObjects: (...args) => ipcRenderer.invoke(knowledgeChannels.readObjects, ...args),
-        commitEdit: (...args) => ipcRenderer.invoke(knowledgeChannels.commitEdit, ...args),
-        previewEdit: (...args) => ipcRenderer.invoke(knowledgeChannels.previewEdit, ...args),
-        deleteBlock: (...args) => ipcRenderer.invoke(knowledgeChannels.deleteBlock, ...args),
-        place: (...args) => ipcRenderer.invoke(knowledgeChannels.place, ...args),
-        trash: (...args) => ipcRenderer.invoke(knowledgeChannels.trash, ...args),
-        restore: (...args) => ipcRenderer.invoke(knowledgeChannels.restore, ...args),
-        purge: (...args) => ipcRenderer.invoke(knowledgeChannels.purge, ...args),
-        emptyTrash: (...args) => ipcRenderer.invoke(knowledgeChannels.emptyTrash, ...args),
-        definitions: (...args) => ipcRenderer.invoke(knowledgeChannels.definitions, ...args),
-        define: (...args) => ipcRenderer.invoke(knowledgeChannels.define, ...args),
-        backlinks: (...args) => ipcRenderer.invoke(knowledgeChannels.backlinks, ...args),
-        resolve: (...args) => ipcRenderer.invoke(knowledgeChannels.resolve, ...args),
-        history: (...args) => ipcRenderer.invoke(knowledgeChannels.history, ...args),
-        undo: (...args) => ipcRenderer.invoke(knowledgeChannels.undo, ...args),
-        closeTab: (...args) => ipcRenderer.invoke(knowledgeChannels.closeTab, ...args),
-        loadTabs: (...args) => ipcRenderer.invoke(knowledgeChannels.loadTabs, ...args),
-        saveTabs: (...args) => ipcRenderer.invoke(knowledgeChannels.saveTabs, ...args),
-        importPDF: (...args) => ipcRenderer.invoke(knowledgeChannels.importPDF, ...args),
-        importFiles: (...args) => ipcRenderer.invoke(knowledgeChannels.importFiles, ...args),
-        files: (...args) => ipcRenderer.invoke(knowledgeChannels.files, ...args),
-        openFile: (...args) => ipcRenderer.invoke(knowledgeChannels.openFile, ...args),
-        resources: (...args) => ipcRenderer.invoke(knowledgeChannels.resources, ...args),
-        readFile: (...args) => ipcRenderer.invoke(knowledgeChannels.readFile, ...args),
-        getAnnotation: (...args) => ipcRenderer.invoke(knowledgeChannels.getAnnotation, ...args),
-        unlockPDF: (...args) => ipcRenderer.invoke(knowledgeChannels.unlockPDF, ...args),
-        changeAnnotation: (...args) => ipcRenderer.invoke(knowledgeChannels.changeAnnotation, ...args),
-        position: (...args) => ipcRenderer.invoke(knowledgeChannels.position, ...args),
-        deleteAnnotation: (...args) => ipcRenderer.invoke(knowledgeChannels.deleteAnnotation, ...args),
-        annotate: (...args) => ipcRenderer.invoke(knowledgeChannels.annotate, ...args),
-        timers: (...args) => ipcRenderer.invoke(knowledgeChannels.timers, ...args),
-        setTimer: (...args) => ipcRenderer.invoke(knowledgeChannels.setTimer, ...args),
-        notices: (...args) => ipcRenderer.invoke(knowledgeChannels.notices, ...args),
-        readNotice: (...args) => ipcRenderer.invoke(knowledgeChannels.readNotice, ...args),
-        onChanged: listener => {
-            const handler = (_event: unknown, change: Parameters<typeof listener>[0]): void => listener(change);
-            ipcRenderer.on(knowledgeChanged, handler);
-            return () => ipcRenderer.removeListener(knowledgeChanged, handler);
-        },
-        onCloseRequested: listener => {
-            const handler = (_event: unknown, nonce: string): void => {
-                void listener().then(saved => ipcRenderer.send(saveBeforeCloseReply, nonce, saved), () => ipcRenderer.send(saveBeforeCloseReply, nonce, false));
+    app: {
+        ...invokes<AppQueries>(appQueryChannels),
+        ...methods<Omit<AppCommands, "beforeQuit" | "onCommand" | "onSpelling">>(commands, send),
+        onSpelling: listener => subscribe(spelling, listener),
+        onCommand: listener => subscribe(nativeCommand, listener),
+        beforeQuit(check, release) {
+            const listener = (_event: unknown, id: string, action: SaveAction): void => {
+                Promise.resolve().then(() => check(action, id)).then(block => send(beforeQuitResult, id, block !== false))
+                    .catch(error => {
+                        console.error(error);
+                        send(beforeQuitResult, id, true);
+                    });
             };
-            ipcRenderer.on(saveBeforeClose, handler);
-            return () => ipcRenderer.removeListener(saveBeforeClose, handler);
+            ipcRenderer.on(beforeQuit, listener);
+            const stopRelease = subscribe(saveReleased, release);
+            return () => {
+                ipcRenderer.removeListener(beforeQuit, listener);
+                stopRelease();
+            };
         }
     },
-    appearance: {
-        get: () => ipcRenderer.invoke(appearanceChannels.get),
-        save: value => ipcRenderer.invoke(appearanceChannels.save, value),
-        onChanged: listener => {
-            const handler = (_event: unknown, value: Parameters<typeof listener>[0]): void => listener(value);
-            ipcRenderer.on(appearanceChannels.changed, handler);
-            return () => ipcRenderer.removeListener(appearanceChannels.changed, handler);
-        }
+    pages: {
+        ...invokes<AppAPI["pages"]>(pagesChannels), onChanged: listener => subscribe(pagesChanged, listener),
+        onRepeatsDue: listener => subscribe(pageRepeatsDue, listener)
     },
-    feed: {
-        getState: query => ipcRenderer.invoke(feedChannels.getState, query),
-        getItem: id => ipcRenderer.invoke(feedChannels.getItem, id),
-        saveSource: source => ipcRenderer.invoke(feedChannels.saveSource, source),
-        setSourceStatus: (id, action) => ipcRenderer.invoke(feedChannels.setSourceStatus, id, action),
-        refresh: sourceId => ipcRenderer.invoke(feedChannels.refresh, sourceId),
-        setRead: (id, isRead) => ipcRenderer.invoke(feedChannels.setRead, id, isRead),
-        markAllRead: sourceId => ipcRenderer.invoke(feedChannels.markAllRead, sourceId),
-        setPosition: (id, progress) => ipcRenderer.invoke(feedChannels.setPosition, id, progress),
-        setKeywords: keywords => ipcRenderer.invoke(feedChannels.setKeywords, keywords),
-        importItem: (id, replace) => ipcRenderer.invoke(feedChannels.importItem, id, replace),
-        fetchPDF: id => ipcRenderer.invoke(feedChannels.fetchPDF, id),
-        openItem: id => ipcRenderer.invoke(feedChannels.openItem, id),
-        onChanged: listener => {
-            const handler = (): void => listener();
-            ipcRenderer.on(feedChanged, handler);
-            return () => ipcRenderer.removeListener(feedChanged, handler);
-        }
-    },
+    attributes: invokes<AppAPI["attributes"]>(attributesChannels),
+    history: { ...invokes<AppAPI["history"]>(historyChannels), onChanged: listener => subscribe(historyChanged, listener) },
+    papers: invokes<AppAPI["papers"]>(papersChannels),
+    attachments: { ...invokes<AppAPI["attachments"]>(attachmentsChannels), onTransferProgress: listener => subscribe(attachmentProgress, listener) },
+    timers: { ...invokes<AppAPI["timers"]>(timersChannels), onOpenNotice: listener => subscribe(openReminderPage, listener) },
+    pagePackage: invokes<AppAPI["pagePackage"]>(packageChannels),
+    operations: { ...invokes<AppAPI["operations"]>(operationsChannels), onChange: listener => subscribe(operationsChanged, listener) },
+    workspace: { ...invokes<AppAPI["workspace"]>(workspaceChannels), onSavedViewsChanged: listener => subscribe(savedViewsChanged, listener) },
+    settings: { ...invokes<AppAPI["settings"]>(settingsChannels), onChanged: listener => subscribe(settingsChanged, listener) },
     startup: {
-        getState: () => ipcRenderer.invoke(startupChannels.getState),
-        chooseWorkspace: action => ipcRenderer.invoke(startupChannels.chooseWorkspace, action),
-        retry: () => ipcRenderer.invoke(startupChannels.retry)
-    }
+        ...invokes<AppAPI["startup"]>(startupChannels),
+        onTransfer: listener => subscribe(workspaceTransfer, listener),
+        onRecovery: listener => subscribe(workspaceRecovery, listener)
+    },
+    feed: { ...invokes<AppAPI["feed"]>(feedChannels), onChanged: listener => subscribe(feedChanged, listener) }
 };
 
+contextBridge.exposeInMainWorld("spellingSuggestions", (word: string) =>
+    webFrame.isWordMisspelled(word) ? webFrame.getWordSuggestions(word) : null);
 contextBridge.exposeInMainWorld("bridge", api);
+contextBridge.exposeInMainWorld("labloomPlatform", hostPlatform);
+contextBridge.exposeInMainWorld("getPathForFile", (file: File) => webUtils.getPathForFile(file));

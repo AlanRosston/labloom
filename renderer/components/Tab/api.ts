@@ -1,17 +1,20 @@
-import { getGroupID } from "./ids";
-import type { GroupID, LayoutNode, Tab, TabGroup, TabID } from "./defs";
-import type { XYDirection } from "../types";
-import { tabState, visitedTabs } from "./state.svelte";
+import { anchors, highlightRequests } from "./anchors";
+import { getGroupID, getTabID } from "./ids";
+import { copyData } from "../copyData";
+import { type TabClose } from "../../../shared/content/commands";
+import { type GroupID, type LayoutNode, type Tab, type TabGroup, type TabID } from "./defs";
+import { type XYDirection } from "../XYDirection";
+import * as state from "./state.svelte";
 import { tabLifecycle } from "./lifecycle";
 
 export { getTabID } from "./ids";
 
 function findGroup(id: GroupID): TabGroup | undefined {
-    return tabState.groups.find(group => group.id === id);
+    return state.tabState.groups.find(group => group.id === id);
 }
 
 function findTabGroup(id: TabID): TabGroup | undefined {
-    return tabState.groups.find(group => group.tabs.some(tab => tab.id === id));
+    return state.tabState.groups.find(group => group.tabs.some(tab => tab.id === id));
 }
 
 function detachTab(group: TabGroup, index: number): Tab {
@@ -22,38 +25,114 @@ function detachTab(group: TabGroup, index: number): Tab {
     return tab;
 }
 
-export function addTab(groupId: GroupID, tab: Tab, activate = true): boolean {
+export function addTab(groupId: GroupID, tab: Tab, activate = true, index?: number): boolean {
     const group = findGroup(groupId);
     if (!group || findTabGroup(tab.id)) return false;
-    group.tabs.push(tab);
+    group.tabs.splice(index ?? group.tabs.length, 0, tab);
     if (activate || group.activeTabId === null) group.activeTabId = tab.id;
-    if (activate) tabState.focusedGroupId = groupId;
+    if (activate) state.tabState.focusedGroupId = groupId;
+    recordFocusedTab();
     return true;
 }
 
-export function updateTab(tab: Tab): boolean {
-    const group = findTabGroup(tab.id);
-    if (!group) return false;
-    group.tabs[group.tabs.findIndex(item => item.id === tab.id)] = tab;
-    return true;
+export function setViewParams(tabId: TabID, params: Tab["view"]["params"]): void {
+    const tab = findTabGroup(tabId)?.tabs.find(tab => tab.id === tabId);
+    if (tab) tab.view.params = params;
 }
 
+export function setTabView(tabId: string, view: Tab["view"]): void {
+    const tab = state.tabState.groups.flatMap(group => group.tabs).find(tab => tab.id === tabId);
+    if (tab) tab.view = view;
+}
+
+const closingTabs = new Map<TabID, Promise<void>>();
 export function removeTab(id: TabID): boolean {
-    const group = findTabGroup(id);
-    if (!group) return false;
-    if (tabLifecycle.close) {
-        void tabLifecycle.close(id).then(saved => {
-            const current = findTabGroup(id);
-            if (saved && current) {
-                visitedTabs.delete(id);
-                detachTab(current, current.tabs.findIndex(tab => tab.id === id));
-            }
-        });
-        return true;
-    }
-    visitedTabs.delete(id);
-    detachTab(group, group.tabs.findIndex(tab => tab.id === id));
+    if (!findTabGroup(id)) return false;
+    void closeOne(id);
     return true;
+}
+
+function closeOne(id: TabID): Promise<void> {
+    const existing = closingTabs.get(id);
+    if (existing) return existing;
+    function remove(): void {
+        const group = findTabGroup(id);
+        if (!group) return;
+        const index = group.tabs.findIndex(tab => tab.id === id);
+        const tab = detachTab(group, index);
+        state.closedTabs.push({ view: copyData(tab.view), groupId: group.id, index });
+        anchors.delete(id);
+        highlightRequests.delete(id);
+        state.visitedTabs.delete(id);
+        recordFocusedTab();
+    }
+    if (!tabLifecycle.close) {
+        remove();
+        return Promise.resolve();
+    }
+    const operation = tabLifecycle.close(id).then(saved => {
+        if (saved) remove();
+    }).finally(() => closingTabs.delete(id));
+    closingTabs.set(id, operation);
+    return operation;
+}
+
+export function tabsToClose(group: TabGroup, id: TabID | null, scope: TabClose): TabID[] {
+    if (scope === "all") return group.tabs.map(tab => tab.id);
+    const index = group.tabs.findIndex(tab => tab.id === id);
+    if (index === -1) return [];
+    if (scope === "single") return [group.tabs[index].id];
+    const tabs = scope === "others" ? group.tabs.filter(tab => tab.id !== id) : group.tabs.slice(index + 1);
+    return tabs.map(tab => tab.id);
+}
+
+export async function closeTabs(ids: TabID[]): Promise<void> {
+    for (const id of ids) await closeOne(id);
+}
+
+export function reopenTab(targetGroup: GroupID): TabID | undefined {
+    const entry = state.closedTabs.pop();
+    if (!entry) return;
+    const view = entry.view;
+    if (view.type === "page") {
+        const existing = state.tabState.groups.flatMap(group => group.tabs).find(tab => tab.view.type === "page" && tab.view.params.page.id === view.params.page.id);
+        if (existing) {
+            activateTab(existing.id);
+            return existing.id;
+        }
+    }
+    const id = getTabID();
+    const original = findGroup(entry.groupId);
+    addTab(original?.id ?? targetGroup, { id, view }, true, original ? entry.index : undefined);
+    return id;
+}
+
+export function recordFocusedTab(): void {
+    const tab = findGroup(state.tabState.focusedGroupId)?.activeTabId;
+    const log = state.tabNavigation;
+    if (!tab || log.entries[log.cursor] === tab) return;
+    log.entries.splice(log.cursor + 1, log.entries.length, tab);
+    log.cursor = log.entries.length - 1;
+}
+
+function navigationIndex(direction: -1 | 1): number {
+    const { entries, cursor } = state.tabNavigation;
+    const current = findGroup(state.tabState.focusedGroupId)?.activeTabId;
+    for (let index = cursor + direction; index >= 0 && index < entries.length; index += direction) {
+        if (entries[index] !== current && findTabGroup(entries[index])) return index;
+    }
+    return -1;
+}
+
+export const canNavigateTabs = (direction: -1 | 1): boolean => navigationIndex(direction) !== -1;
+
+export function navigateTabs(direction: -1 | 1): TabID | undefined {
+    const index = navigationIndex(direction);
+    if (index === -1) return;
+    state.tabNavigation.cursor = index;
+    const id = state.tabNavigation.entries[index];
+    activateTab(id);
+    return id;
 }
 
 export function moveTab(id: TabID, targetGroupId: GroupID, toIndex: number): boolean {
@@ -72,14 +151,16 @@ export function moveTab(id: TabID, targetGroupId: GroupID, toIndex: number): boo
     else {
         target.tabs.splice(toIndex, 0, detachTab(source, index));
         target.activeTabId = id;
-        tabState.focusedGroupId = targetGroupId;
+        state.tabState.focusedGroupId = targetGroupId;
+        recordFocusedTab();
     }
     return true;
 }
 
 export function focusGroup(id: GroupID): boolean {
     if (!findGroup(id)) return false;
-    tabState.focusedGroupId = id;
+    state.tabState.focusedGroupId = id;
+    recordFocusedTab();
     return true;
 }
 
@@ -87,7 +168,8 @@ export function activateTab(id: TabID): boolean {
     const group = findTabGroup(id);
     if (!group) return false;
     group.activeTabId = id;
-    tabState.focusedGroupId = group.id;
+    state.tabState.focusedGroupId = group.id;
+    recordFocusedTab();
     return true;
 }
 
@@ -102,9 +184,9 @@ function splitLeaf(node: LayoutNode, groupId: GroupID, newId: GroupID, direction
 export function splitGroup(groupId: GroupID, direction: XYDirection): GroupID | null {
     if (!findGroup(groupId) || (direction !== "horizontal" && direction !== "vertical")) return null;
     const id = getGroupID();
-    tabState.groups.push({ id, tabs: [], activeTabId: null });
-    tabState.layout = splitLeaf(tabState.layout, groupId, id, direction);
-    tabState.focusedGroupId = id;
+    state.tabState.groups.push({ id, tabs: [], activeTabId: null });
+    state.tabState.layout = splitLeaf(state.tabState.layout, groupId, id, direction);
+    state.tabState.focusedGroupId = id;
     return id;
 }
 
@@ -122,26 +204,25 @@ function removeLeaf(node: LayoutNode, id: GroupID): LayoutNode | null {
     return node;
 }
 
-export function closeGroup(id: GroupID): boolean {
+export async function closeGroup(id: GroupID): Promise<boolean> {
     const source = findGroup(id);
-    if (!source || tabState.groups.length === 1) return false;
-    const order = collectGroups(tabState.layout);
-    const index = order.indexOf(id);
-    const target = findGroup(order[index + 1] ?? order[index - 1])!;
-    target.tabs.push(...source.tabs);
-    if (target.activeTabId === null) target.activeTabId = source.activeTabId;
-    if (tabState.focusedGroupId === id) {
-        tabState.focusedGroupId = target.id;
-        if (source.activeTabId !== null) target.activeTabId = source.activeTabId;
+    if (!source || state.tabState.groups.length === 1) return false;
+    for (const tabId of tabsToClose(source, null, "all")) {
+        if (findTabGroup(tabId)?.id === id) await closeOne(tabId);
     }
-    tabState.layout = removeLeaf(tabState.layout, id)!;
-    tabState.groups.splice(tabState.groups.findIndex(group => group.id === id), 1);
+    if (!findGroup(id) || source.tabs.length || state.tabState.groups.length === 1) return false;
+    const order = collectGroups(state.tabState.layout);
+    const index = order.indexOf(id);
+    if (state.tabState.focusedGroupId === id) state.tabState.focusedGroupId = order[index + 1] ?? order[index - 1];
+    state.tabState.layout = removeLeaf(state.tabState.layout, id)!;
+    state.tabState.groups.splice(state.tabState.groups.findIndex(group => group.id === id), 1);
+    recordFocusedTab();
     return true;
 }
 
 export function resizeSplit(path: readonly number[], ratio: number): boolean {
     if (!Number.isFinite(ratio) || ratio < 0.1 || ratio > 0.9) return false;
-    let node = tabState.layout;
+    let node = state.tabState.layout;
     for (const index of path) {
         if (node.type !== "split" || (index !== 0 && index !== 1)) return false;
         node = node.children[index];
@@ -153,7 +234,7 @@ export function resizeSplit(path: readonly number[], ratio: number): boolean {
 
 /** Collapse one side of a split, merging its tabs into the adjoining surviving group. */
 export function closeSplitSide(path: readonly number[], side: 0 | 1): boolean {
-    let node = tabState.layout;
+    let node = state.tabState.layout;
     let parent: Extract<LayoutNode, { type: "split" }> | null = null;
     let childIndex = 0;
     for (const index of path) {
@@ -168,15 +249,16 @@ export function closeSplitSide(path: readonly number[], side: 0 | 1): boolean {
     const survivingIds = collectGroups(survivingNode);
     const target = findGroup(side === 0 ? survivingIds[0] : survivingIds[survivingIds.length - 1])!;
     const removedGroups = removedIds.map(id => findGroup(id)!);
-    const focused = removedGroups.find(group => group.id === tabState.focusedGroupId);
+    const focused = removedGroups.find(group => group.id === state.tabState.focusedGroupId);
     target.tabs.push(...removedGroups.flatMap(group => group.tabs));
     if (target.activeTabId === null) target.activeTabId = target.tabs[0]?.id ?? null;
     if (focused) {
-        tabState.focusedGroupId = target.id;
+        state.tabState.focusedGroupId = target.id;
         if (focused.activeTabId !== null) target.activeTabId = focused.activeTabId;
     }
     if (parent) parent.children[childIndex] = survivingNode;
-    else tabState.layout = survivingNode;
-    tabState.groups = tabState.groups.filter(group => !removedIds.includes(group.id));
+    else state.tabState.layout = survivingNode;
+    state.tabState.groups = state.tabState.groups.filter(group => !removedIds.includes(group.id));
+    recordFocusedTab();
     return true;
 }

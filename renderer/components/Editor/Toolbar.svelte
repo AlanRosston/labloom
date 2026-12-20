@@ -2,172 +2,131 @@
     {#snippet child({ props })}
         <div
             {...props}
-            class="toolbar"
+            class="toolbar ui-popup"
+            aria-label={t("editor.toolbar")}
+            aria-keyshortcuts={shortcutAria(blockShortcuts.toolbar)}
             popover="manual"
             bind:this={element}
             onmousedown={keepSelection}
-            style="position: fixed; inset: auto; margin: 0;"
         >
-            <div class="actions">
-                {#each toolbarState.formats as format (format.name)}
-                    <Toolbar.Button
-                        class={format.active ? "tool-button active" : "tool-button"}
-                        aria-label={format.label}
-                        disabled={format.disabled}
-                        onclick={() => editor?.chain().focus().toggleMark(format.name).run()}
-                    >
-                        {#if format.icon}
-                            <span class="icon">
-                                <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-                                {@html format.icon}
-                            </span>
-                        {:else}
-                            {format.label}
-                        {/if}
-                    </Toolbar.Button>
-                {/each}
-                <span class="separator"></span>
-                <Color {editor} anchor={element} bind:element={colorElement} bind:open={colorOpen} />
-                <Toolbar.Button
-                    class="tool-button"
-                    aria-label="清除格式"
-                    disabled={!toolbarState.canClear}
-                    onclick={clearFormat}
-                >
-                    <span class="icon">
-                        <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-                        {@html clearIcon}
-                    </span>
+            {#each toolbarState.formats as format (format.name)}
+                <Toolbar.Button disabled={format.disabled}>
+                    {#snippet child({ props: button })}
+                        <IconButton
+                            {...button}
+                            label={t(`editor.${format.name}`)}
+                            shortcut={commandShortcut(format.name)}
+                            icon={commandIcons[format.name]}
+                            pressed={format.active}
+                            onclick={() => editor.chain().focus().toggleMark(format.name).run()}
+                        />
+                    {/snippet}
                 </Toolbar.Button>
-                <span class="separator"></span>
-                <div class="history-actions">
-                    <Toolbar.Button class="tool-button" aria-label="撤销" disabled={!toolbarState.canUndo} onclick={() => editor?.chain().focus().undo().run()}>
-                        <span class="icon">
-                            <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-                            {@html undoIcon}
-                        </span>
-                    </Toolbar.Button>
-                    <Toolbar.Button class="tool-button" aria-label="重做" disabled={!toolbarState.canRedo} onclick={() => editor?.chain().focus().redo().run()}>
-                        <span class="icon">
-                            <!-- eslint-disable-next-line svelte/no-at-html-tags -->
-                            {@html redoIcon}
-                        </span>
-                    </Toolbar.Button>
-                    {#if session.state.history.redo.length > 1}<button class="branch-button" aria-label="选择重做分支" onclick={() => {
-                        if (!branches || !element) return;
-                        branches.showPopover();
-                        const rect = element.getBoundingClientRect(); branches.style.left = rect.left + "px"; branches.style.top = rect.bottom + "px";
-                    }}>▾</button>{/if}
-                </div>
-            </div>
+            {/each}
+            {#if onlink}
+                <Toolbar.Button disabled={!toolbarState.canLink}>
+                    {#snippet child({ props: button })}
+                        <IconButton
+                            {...button}
+                            icon={commandIcons.link}
+                            label={commandLabel("link")}
+                            shortcut={commandShortcut("link")}
+                            onclick={onlink}
+                        />
+                    {/snippet}
+                </Toolbar.Button>
+            {/if}
+            {#if onformula}
+                <Toolbar.Button disabled={!toolbarState.canFormula}>
+                    {#snippet child({ props: button })}
+                        <IconButton {...button} icon={actionIcons.inlineFormula} label={t("editor.inlineFormula")} onclick={onformula} />
+                    {/snippet}
+                </Toolbar.Button>
+            {/if}
+            <span class="separator"></span>
+            <Color bind:this={colors} {editor} anchor={element} bind:element={colorElement} bind:open={colorOpen} />
+            <Toolbar.Button disabled={!toolbarState.canClear}>
+                {#snippet child({ props: button })}
+                    <IconButton {...button} icon="clear-formatting" label={t("editor.clearFormat")} onclick={clearFormat} />
+                {/snippet}
+            </Toolbar.Button>
+            <span class="separator"></span>
+            {#each ["undo", "redo"] as const as id (id)}
+                <Toolbar.Button
+                    disabled={!toolbarState.ready || (id === "undo" ? !(dirty || history.canUndo) : !history.canRedo || dirty)}
+                >
+                    {#snippet child({ props: button })}
+                        <IconButton
+                            {...button}
+                            icon={commandIcons[id]}
+                            label={commandLabel(id)}
+                            shortcut={commandShortcut(id)}
+                            onclick={() => editor.chain().focus()[id]().run()}
+                        />
+                    {/snippet}
+                </Toolbar.Button>
+            {/each}
         </div>
     {/snippet}
 </Toolbar.Root>
-<div class="compact-menu" popover="auto" bind:this={branches} style="position:fixed;inset:auto;margin:0" onmousedown={keepSelection}>
-    {#each session.state.history.redo as branch (branch.id)}<button class="compact-item" onclick={() => {
-        branches?.hidePopover(); void session.undo("redo", branch.id);
-    }}>{displayMilliseconds(branch.time)}</button>{/each}
-</div>
-
 
 
 <style>
     .toolbar {
-        max-width: calc(100vw - 16px);
-        height: var(--pagebar-height);
-        padding: 1px;
+        position: fixed;
+        inset: auto;
+        margin: 0;
+        max-width: calc(100vw - var(--ui-space-5));
+        padding: var(--ui-space-2);
         overflow: visible;
-        border: var(--border-width) solid var(--dc-c-popover-border);
-        border-radius: var(--control-radius);
-        color: var(--dc-c-popover-text);
-        background: var(--dc-c-surface);
-        box-shadow: 0 3px 12px #0002;
-        font-size: .8125rem;
     }
-    .actions, .history-actions {
+    .toolbar:popover-open {
         display: flex;
         align-items: center;
-        gap: .125rem;
+        gap: var(--ui-space-1);
     }
-    .actions {
-        overflow-x: auto;
+    .toolbar:not(:popover-open) {
+        display: none;
     }
-    .toolbar :global(button) {
-        box-sizing: border-box;
-        color: inherit;
-        font: inherit;
-        border-radius: .25rem;
-    }
-    .toolbar :global(.tool-button) {
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        min-width: var(--button-height);
-        height: var(--button-height);
-        padding: 0 5px;
-        white-space: nowrap;
-    }
-    .toolbar :global(button:hover:not(:disabled)) {
-        background-color: var(--dc-c-surface-hover);
-    }
-    .toolbar :global(button:focus-visible) {
-        outline: 2px solid var(--dc-c-accent);
-        outline-offset: 1px;
-    }
-    .toolbar :global(button:disabled) {
-        opacity: .4;
-    }
-    .toolbar :global(button.active) {
-        background-color: var(--dc-c-surface-focus);
-    }
-    .icon {
-        display: inline-flex;
-        flex-shrink: 0;
-        width: 1.125rem;
-        height: 1.125rem;
-    }
-    .icon :global(svg) {
-        width: 100%;
-        height: 100%;
+    .toolbar :global(.ui-icon-button) {
+        flex: 1 1 var(--ui-button-height);
+        min-width: 0;
     }
     .separator {
-        width: 1px;
-        height: 1rem;
-        margin: 0 .25rem;
-        background: var(--dc-c-popover-border);
+        width: var(--ui-stroke);
+        height: var(--ui-icon-normal);
+        margin-inline: var(--ui-space-1);
+        background: var(--ui-divider);
     }
 </style>
 
 
 <script lang="ts">
-    import type { Editor } from "@tiptap/core";
+    import { actionIcons, commandIcons } from "../utils/commandIcons";
+    import { commandShortcut } from "../../keybindings.svelte";
+    import { localShortcut, shortcutAria } from "../../keys";
+    import { commandLabel, t } from "../../i18n.svelte";
+    import { isComposingKey, blockShortcuts } from "../../../shared/content/commands";
+    import IconButton from "../base/IconButton.svelte";
+    import { type Editor } from "@tiptap/core";
+    import { formulaSelection } from "./formulaEdit";
+    import { isSourceLine } from "./document";
     import { TextSelection } from "@tiptap/pm/state";
     import { Toolbar } from "bits-ui";
+    import { showLayer } from "../base/topLayer";
     import Color from "./Color.svelte";
-    import boldIcon from "../../assets/carbon--text-bold.svg?raw";
-    import italicIcon from "../../assets/carbon--text-italic.svg?raw";
-    import underlineIcon from "../../assets/carbon--text-underline.svg?raw";
-    import strikeIcon from "../../assets/carbon--text-strikethrough.svg?raw";
-    import clearIcon from "../../assets/carbon--text-clear-format.svg?raw";
-    import codeIcon from "../../assets/carbon--code.svg?raw";
-    import undoIcon from "../../assets/carbon--undo.svg?raw";
-    import redoIcon from "../../assets/carbon--redo.svg?raw";
 
-    import type { PageSession } from "../Knowledge/state.svelte";
-    import { displayMilliseconds } from "../layout/preferences.svelte";
-    let { editor, session }: { editor: Editor; session: PageSession } = $props();
-    let branches = $state<HTMLDivElement>();
+    import { type HistoryState } from "../../../shared/types/knowledge";
+    type Props = { editor: Editor; history: HistoryState; dirty: boolean; onlink?: () => void; onformula?: () => void };
+    let { editor, history, dirty, onlink, onformula }: Props = $props();
+    let colors = $state<Color>();
+    export const canReapply = (mark: "fgColor" | "bgColor"): boolean => !!colors?.canReapply(mark);
+    export const reapply = (mark: "fgColor" | "bgColor"): void => colors?.reapply(mark);
     let element = $state<HTMLDivElement>();
     let colorElement = $state<HTMLDivElement | null>(null);
     let colorOpen = $state(false);
 
-    const formats = [
-        { name: "bold", label: "加粗", icon: boldIcon },
-        { name: "italic", label: "斜体", icon: italicIcon },
-        { name: "underline", label: "下划线", icon: underlineIcon },
-        { name: "strike", label: "删除线", icon: strikeIcon },
-        { name: "code", label: "行内代码", icon: codeIcon }
-    ];
+    const formats = ["bold", "italic", "underline", "strike", "code"] as const;
     let toolbarState = $state(readState(null));
 
     function clearFormat(): void {
@@ -181,21 +140,25 @@
     }
 
     function readState(instance: Editor | null): {
-        formats: { name: string; label: string; icon: string | null; active: boolean; disabled: boolean }[];
+        formats: { name: typeof formats[number]; active: boolean; disabled: boolean }[];
         canClear: boolean;
-        canUndo: boolean;
-        canRedo: boolean;
+        canLink: boolean;
+        canFormula: boolean;
+        ready: boolean;
     } {
         const ready = instance !== null && !instance.isDestroyed && instance.isEditable;
         return {
-            formats: formats.map(format => ({
-                ...format,
-                active: ready && instance.isActive(format.name),
-                disabled: !ready || !instance.can().toggleMark(format.name)
+            formats: formats.map(name => ({
+                name,
+                active: ready && instance.isActive(name),
+                disabled: !ready || !instance.can().toggleMark(name)
             })),
             canClear: ready && instance.can().unsetAllMarks(),
-            canUndo: ready && instance.can().undo(),
-            canRedo: ready && instance.can().redo()
+            canLink: ready && instance.state.selection instanceof TextSelection && !instance.state.selection.empty &&
+                !isSourceLine(instance.state.selection.$head.parent) &&
+                !!instance.state.doc.textBetween(instance.state.selection.from, instance.state.selection.to),
+            canFormula: ready && formulaSelection(instance.state) !== undefined,
+            ready
         };
     }
 
@@ -212,20 +175,30 @@
         let pointerSelection = selecting;
         let dismissed = false;
         let frame = 0;
+        let hideLayer: (() => void) | undefined;
 
         function hide(): void {
-            if (menu.matches(":popover-open")) menu.hidePopover();
+            hideLayer?.();
+            hideLayer = undefined;
+        }
+
+        function dismiss(): void {
+            if (instance?.view.composing) return;
+            dismissed = true;
+            if (menu.contains(document.activeElement)) instance?.view.focus();
+            hide();
         }
 
         function position(): void {
             frame = 0;
             if (disposed) return;
+            if (colorOpen && colorElement?.contains(document.activeElement)) return;
             if (instance?.isDestroyed || !instance?.isEditable) {
                 colorOpen = false;
                 hide();
                 return;
             }
-            if (!(instance.state.selection instanceof TextSelection) || instance.state.selection.empty || dismissed) {
+            if (isSourceLine(instance.state.selection.$head.parent) || !(instance.state.selection instanceof TextSelection) || instance.state.selection.empty || dismissed) {
                 hide();
                 return;
             }
@@ -261,7 +234,7 @@
                 return;
             }
 
-            if (!menu.matches(":popover-open")) menu.showPopover();
+            hideLayer ??= showLayer(menu, dismiss);
             const bounds = (dom.closest(".annotation-popover") ?? dom.closest(".main-content") ?? dom.closest(".group-content") ?? dom).getBoundingClientRect();
             menu.style.maxWidth = Math.max(40, Math.min(bounds.width, viewport.width)) + "px";
             const { width, height } = menu.getBoundingClientRect();
@@ -291,7 +264,8 @@
         }
 
         function pointerDown(event: PointerEvent): void {
-            if (menu.contains(event.target as Node) || colorElement?.contains(event.target as Node) || event.target instanceof Element && event.target.closest(".menubar,.compact-menu,.block-menu")) return;
+            const popup = event.target instanceof Element && event.target.closest(".menubar,[data-menubar-content],.ui-menu,.ui-popover,.target-picker,.handle,.group-header,.search-launcher,.search-popup,.page-find");
+            if (menu.contains(event.target as Node) || colorElement?.contains(event.target as Node) || popup && !popup.contains(dom)) return;
             const inside = dom.contains(event.target as Node);
             selecting = event.button === 0 && inside;
             pointerSelection = selecting;
@@ -317,21 +291,20 @@
         }
 
         function shortcut(event: KeyboardEvent): void {
-            if (event.defaultPrevented || event.isComposing || event.key === "Process") return;
+            if (event.defaultPrevented || isComposingKey(event) || instance && (instance.view.composing || isSourceLine(instance.state.selection.$head.parent))) return;
             const target = event.target as Node;
             if (!dom.contains(target) && !menu.contains(target) && !colorElement?.contains(target)) return;
-            if (event.key !== "Escape" || event.defaultPrevented || event.repeat || colorOpen || !menu.matches(":popover-open")) return;
-            if (!dom.contains(event.target as Node) && !menu.contains(event.target as Node)) return;
-            event.preventDefault();
-            event.stopImmediatePropagation();
-            dismissed = true;
-            if (menu.contains(document.activeElement)) instance?.view.focus();
-            hide();
+            if (localShortcut(event, blockShortcuts.toolbar) && dom.contains(target) && menu.matches(":popover-open")) {
+                event.preventDefault();
+                event.stopPropagation();
+                menu.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus({ preventScroll: true });
+                return;
+            }
         }
 
         function keyDown(event: KeyboardEvent): void {
             // Unhandled shortcuts can leave the selection intact; position follows the editor state.
-            if (!event.defaultPrevented && !["Escape", "Tab", "Alt", "AltGraph", "Control", "Meta", "Shift"].includes(event.key) && dom.contains(event.target as Node)) {
+            if (!event.defaultPrevented && !isComposingKey(event) && !["Escape", "Tab", "Alt", "AltGraph", "Control", "Meta", "Shift"].includes(event.key) && dom.contains(event.target as Node)) {
                 pointerSelection = false;
                 dismissed = false;
                 update();

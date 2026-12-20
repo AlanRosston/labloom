@@ -1,20 +1,20 @@
-import { mkdirSync } from "node:fs";
+import { svelte } from "@sveltejs/vite-plugin-svelte";
+import { existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { defineConfig } from "vite";
-import { svelte } from "@sveltejs/vite-plugin-svelte";
-import Database from "better-sqlite3";
-import { FeedService } from "../main/feed/service";
-import { createWorkspaceDatabase } from "../main/storage/database";
-import { createWorkspaceSchema, validateWorkspaceSchema } from "../main/storage/schema";
-import { initializeBuiltinAttrs } from "../main/storage/builtin-attrs";
-import type { FeedQuery, FeedSourceAction, FeedSourceInput } from "../shared/types/feed";
-import { arxivURL } from "../shared/utils/feed";
+import * as feed from "../main/feed/service";
+import * as papers from "../main/knowledge/papers";
+import { workspaceHistory } from "../shared/history/ipc";
+import * as events from "../main/knowledge/events";
+import * as session from "../main/session";
 import { LabloomError, toFailureInfo } from "../shared/failure";
+import { type FeedQuery, type FeedSourceAction, type FeedSourceInput } from "../shared/types/feed";
 
 const root = resolve(import.meta.dirname, "..");
 
 export default defineConfig({
     root: resolve(root, "renderer"),
+    optimizeDeps: { entries: ["feed-preview.html"], exclude: ["svelte/elements"] },
     plugins: [
         svelte({ configFile: resolve(root, "configs/svelte.config.js") }),
         {
@@ -22,38 +22,19 @@ export default defineConfig({
             async configureServer(server) {
                 const folder = resolve(root, ".local/feed-preview");
                 mkdirSync(folder, { recursive: true });
-                const database = new Database(resolve(folder, "feed.sqlite"));
-                database.pragma("foreign_keys = ON");
-                const db = createWorkspaceDatabase(database);
-                if (database.pragma("user_version", { simple: true }) === 0) {
-                    database.transaction(() => {
-                        createWorkspaceSchema(database);
-                        initializeBuiltinAttrs(db);
-                    })();
-                }
-                else validateWorkspaceSchema(database);
-                // Followed keywords are workspace settings, so the preview database needs a workspace record.
-                database.prepare("INSERT INTO workspace_meta (id, name, created_at, last_modified_at) SELECT 'preview', 'Feed preview', ?, ? WHERE NOT EXISTS (SELECT 1 FROM workspace_meta)")
-                    .run(Date.now(), Date.now());
-                const feed = new FeedService(db);
+                const workspacePath = resolve(folder, "workspace");
+                const exists = existsSync(resolve(workspacePath, "workspace.sqlite"));
+                mkdirSync(workspacePath, { recursive: true });
+                session.open(workspacePath, exists ? "open" : "create");
                 // The page polls this counter in place of the desktop change notice.
                 let version = 0;
-                feed.onChanged = () => version++;
-                const timer = setInterval(() => void feed.refreshDue().catch(() => {}), 30000);
-                server.httpServer?.once("close", () => clearInterval(timer));
-                server.httpServer?.once("close", () => database.close());
-
-                if (!feed.getState({}).sources.length) {
-                    try {
-                        await feed.saveSource({
-                            name: "示例：AI / 机器学习（large language model）",
-                            url: arxivURL("cs.AI, cs.LG", "large language model")
-                        });
-                    }
-                    catch (error) {
-                        server.config.logger.warn(`示例订阅加载失败，可在页面中手动添加：${error instanceof Error ? error.message : error}`);
-                    }
-                }
+                const unsubscribe = events.subscribe(event => {
+                    if (event.type === "feed") version++;
+                });
+                server.httpServer?.once("close", () => {
+                    unsubscribe();
+                    session.close();
+                });
 
                 server.middlewares.use(async (req, res, next) => {
                     if (req.url === "/") {
@@ -78,19 +59,57 @@ export default defineConfig({
                         if (!Array.isArray(args)) throw new LabloomError({ kind: "invalid-argument" });
                         let result: unknown;
                         switch (method) {
-                            case "version": result = version; break;
-                            case "getState": result = feed.getState(args[0] as FeedQuery); break;
-                            case "getItem": result = feed.getItem(args[0] as string); break;
-                            case "saveSource": result = await feed.saveSource(args[0] as FeedSourceInput); break;
-                            case "setSourceStatus": result = feed.setSourceStatus(args[0] as string, args[1] as FeedSourceAction); break;
-                            case "refresh": result = await feed.refresh((args[0] ?? undefined) as string | undefined); break;
-                            case "setRead": result = feed.setRead(args[0] as string, args[1] as boolean); break;
-                            case "markAllRead": result = feed.markAllRead((args[0] ?? undefined) as string | undefined); break;
-                            case "setPosition": result = feed.setPosition(args[0] as string, args[1] as number); break;
-                            case "setKeywords": result = feed.setKeywords(args[0] as string[]); break;
-                            case "importItem": result = feed.importItem(args[0] as string, args[1] === true); break;
-                            case "fetchPDF": result = await feed.fetchPDF(args[0] as string); break;
-                            case "openItem": result = feed.itemURL(args[0] as string); break;
+                            case "version":
+                                result = version;
+                                break;
+                            case "getState":
+                                result = feed.getState(args[0] as FeedQuery, (args[1] ?? undefined) as string | undefined);
+                                break;
+                            case "getRows":
+                                result = feed.getRows(args[0] as string[]);
+                                break;
+                            case "getItem":
+                                result = feed.getItem(args[0] as string);
+                                break;
+                            case "resolveSource":
+                                result = await feed.resolveSource(args[0] as FeedSourceInput);
+                                break;
+                            case "discardSource":
+                                result = feed.discardSource(args[0] as string);
+                                break;
+                            case "saveSource":
+                                result = feed.saveSource(args[0] as string);
+                                break;
+                            case "attachPDF":
+                                result = papers.attachFile(args[0] as string, "paper_files", args[1] as string, workspaceHistory);
+                                break;
+                            case "setSourceStatus":
+                                result = feed.setSourceStatus(args[0] as string, args[1] as FeedSourceAction, (args[2] ?? undefined) as number | undefined);
+                                break;
+                            case "refresh":
+                                result = await feed.refresh((args[0] ?? undefined) as string | undefined);
+                                break;
+                            case "setRead":
+                                result = feed.setRead(args[0] as string, args[1] as boolean);
+                                break;
+                            case "markAllRead":
+                                result = feed.markAllRead((args[0] ?? undefined) as string | undefined);
+                                break;
+                            case "setPosition":
+                                result = feed.setPosition(args[0] as string, args[1] as number);
+                                break;
+                            case "setKeywords":
+                                result = feed.setKeywords(args[0] as string[]);
+                                break;
+                            case "importItem":
+                                result = feed.importItem(args[0] as string, args[1] === true);
+                                break;
+                            case "fetchPDF":
+                                result = await feed.fetchPDF(args[0] as string);
+                                break;
+                            case "openItem":
+                                result = feed.itemURL(args[0] as string);
+                                break;
                             default: throw new LabloomError({ kind: "invalid-argument" });
                         }
                         res.end(JSON.stringify(result ?? null));

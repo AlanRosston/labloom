@@ -1,25 +1,93 @@
-import { app, BrowserWindow, Notification } from "electron";
-import { knowledgeChanged } from "../../shared/ipc";
-import { type Startup } from "../startup/startup";
-import { type TimerService } from "./timers";
-import { t } from "../ui/i18n";
+import * as feed from "../feed/service";
+import * as workspace from "../workspaceState";
+import * as events from "./events";
+import * as data from "./records";
+import * as timers from "./timers";
+let dispose: (() => void) | undefined;
+let reschedule: (() => void) | undefined;
 
-let stop: (() => void) | undefined;
-export function configureScheduler(startup: Startup, timers: () => TimerService, refresh: (id: string) => Promise<void>): void {
-    if (stop) return;
-    const check = (): void => {
-        if (startup.state.status !== "ready") return;
-        void timers().check((notice, body) => {
-            for (const window of BrowserWindow.getAllWindows()) if (!window.isDestroyed()) window.webContents.send(knowledgeChanged, { sourceTab: "", pages: [notice.pageId], blocks: [], notices: true });
-            if (Notification.isSupported()) new Notification({ title: t("notice.reminderTitle"), body }).show();
-        }, refresh).catch(error => console.error("Timer dispatch failed", error));
+export async function check(mode: "all" | "background" = "all"): Promise<void> {
+    const session = workspace.requireWorkspace();
+    for (const id of await timers.check(mode)) {
+        if (!workspace.isCurrent(session)) return;
+        try {
+            await feed.refreshDue(id);
+        }
+        catch (error) {
+            if (workspace.isCurrent(session)) console.error("Feed timer dispatch failed", error);
+        }
+    }
+}
+export function start(): void {
+    stop();
+    const session = workspace.requireWorkspace();
+    let stopped = false, queued = false, checking = false;
+    let alarm: ReturnType<typeof setTimeout> | undefined;
+    const current = (): boolean => !stopped && workspace.isCurrent(session);
+    const report = (error: unknown): void => {
+        if (current()) console.error("Timer dispatch failed", workspace.observeDatabaseFailure(session, error));
     };
-    const interval = setInterval(check, 15000);
+    // Always read the current deadline after a dispatch. Edits can arrive while it is running.
+    function schedule(): void {
+        if (!current() || checking) return;
+        clearTimeout(alarm);
+        alarm = undefined;
+        try {
+            const due = timers.nextReminderDue();
+            if (due === null) return;
+            const delay = due * 1000 - session.clock();
+            if (delay > 0) {
+                alarm = setTimeout(schedule, Math.min(delay, 2147483647));
+                alarm.unref();
+                return;
+            }
+            checking = true;
+            void timers.check("reminders").then(() => {
+                checking = false;
+                schedule();
+            }, error => {
+                checking = false;
+                report(error);
+                // Avoid a tight loop if the overdue row could not be committed.
+                if (current()) alarm = setTimeout(schedule, 1000).unref();
+            });
+        }
+        catch (error) {
+            checking = false;
+            report(error);
+        }
+    }
+    function background(): void {
+        if (current()) void check("background").catch(report);
+    }
+    const unsubscribe = events.subscribe(event => {
+        if (event.type === "feed-due") queueMicrotask(background);
+        if (event.type !== "reminder-timers-due" || queued) return;
+        queued = true;
+        queueMicrotask(() => {
+            queued = false;
+            schedule();
+        });
+    });
+    const interval = setInterval(() => {
+        schedule(); // Also catch wall-clock jumps between alarms.
+        background();
+    }, 15000);
     interval.unref();
-    startup.onReady = check;
-    stop = () => {
- clearInterval(interval); startup.onReady = undefined;
-};
-    app.once("will-quit", stop);
-    check();
+    dispose = () => {
+        stopped = true;
+        unsubscribe();
+        clearTimeout(alarm);
+        clearInterval(interval);
+    };
+    reschedule = schedule;
+    schedule();
+    if (data.statement("SELECT 1 FROM timers WHERE due_at IS NOT NULL LIMIT 1").get()) background();
+}
+export function resume(): void {
+    reschedule?.();
+}
+export function stop(): void {
+    dispose?.();
+    dispose = reschedule = undefined;
 }

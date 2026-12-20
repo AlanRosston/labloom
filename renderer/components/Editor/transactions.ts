@@ -1,9 +1,12 @@
+import { primaryModifier, otherModifier } from "../../keys";
+import { isComposingKey } from "../../../shared/content/commands";
 import { Extension } from "@tiptap/core";
 import { Fragment, Slice, type Node as DocNode } from "@tiptap/pm/model";
 import { NodeSelection, Plugin, TextSelection, type Command, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { blankBlock, canNest, indexDoc, isBlock, kindOf, type Location } from "./document";
 
-export const remoteEdit = "workspace.reread", syncInsert = "workspace.sync", splitBlock = "workspace.split";
+export const remoteEdit = "workspace.reread", syncInsert = "workspace.sync";
+const splitBlock = "workspace.split";
 export function located(state: Pick<EditorState, "doc" | "selection">, pos = state.selection.from): Location | null {
     const resolved = state.doc.resolve(pos);
     for (let d = resolved.depth; d > 0; d--) if (isBlock(resolved.node(d))) return { node: resolved.node(d), pos: resolved.before(d) };
@@ -15,12 +18,12 @@ export function selectionIn(tr: Transaction, pos: number): Transaction {
 export const split: Command = (state, dispatch) => {
     const tr = state.tr.deleteSelection(), at = tr.selection.$from;
     const loc = located(tr);
-    if (!loc || !["pageBlock", "pageTitle"].includes(loc.node.type.name) || !at.parent.inlineContent) return false;
+    if (!loc || !["pageBlock", "pageTitle", "mediaBlock"].includes(loc.node.type.name) || !at.parent.inlineContent) return false;
     if (!dispatch) return true;
     const { node, pos } = loc, title = node.type.name === "pageTitle", field = title ? node : node.firstChild!;
     const offset = at.parentOffset, left = field.copy(field.content.cut(0, offset)), right = field.content.cut(offset);
     const first = title ? left : node.copy(node.content.replaceChild(0, left));
-    const next = blankBlock(state.schema, !title && node.attrs.kind.includes("list") ? node.attrs.kind : "paragraph");
+    const next = blankBlock(state.schema, node.type.name === "pageBlock" && node.attrs.kind.includes("list") ? node.attrs.kind : "paragraph");
     const sibling = next.copy(Fragment.from(next.firstChild!.copy(right)));
     tr.replaceWith(pos, pos + node.nodeSize, [first, sibling]).setMeta(splitBlock, { id: node.attrs.blockId, pos });
     dispatch(selectionIn(tr, pos + first.nodeSize + 2).scrollIntoView());
@@ -29,10 +32,21 @@ export const split: Command = (state, dispatch) => {
 export const backspace: Command = (state, dispatch) => {
     if (!state.selection.empty || state.selection.$from.parentOffset) return false;
     const loc = located(state);
+    if (loc?.node.type.name === "mediaBlock") {
+        if (dispatch) dispatch(state.tr.setSelection(NodeSelection.create(state.doc, loc.pos)));
+        return true;
+    }
     if (!loc || loc.node.type.name !== "pageBlock") return false;
     const { node, pos } = loc, at = state.doc.resolve(pos), previous = at.nodeBefore;
-    if (!node.firstChild!.content.size) {
-        if (dispatch) dispatch(selectionIn(state.tr.delete(pos, pos + node.nodeSize), Math.max(1, pos - 2)).scrollIntoView());
+    if (["heading_1", "heading_2", "heading_3", "ordered_list", "unordered_list", "blockquote", "callout"].includes(kindOf(node))) {
+        if (dispatch) dispatch(state.tr.setNodeMarkup(pos, undefined, { ...node.attrs, kind: "paragraph" }));
+        return true;
+    }
+    if (!node.firstChild!.content.size && node.childCount === 1) {
+        if (dispatch) {
+            const cursor = previous?.attrs.collapsed ? pos - previous.nodeSize + 2 + previous.firstChild!.content.size : Math.max(1, pos - 2);
+            dispatch(selectionIn(state.tr.delete(pos, pos + node.nodeSize), cursor).scrollIntoView());
+        }
         return true;
     }
     if (!previous || !["pageBlock", "pageTitle"].includes(previous.type.name)) return false;
@@ -65,27 +79,39 @@ export function indent(out: boolean): Command {
     };
 }
 
-export function shallowPaste(slice: Slice): Slice {
+export function wholeBlocks(slice: Slice): boolean {
+    return slice.openStart === 0 && slice.openEnd === 0 && slice.content.childCount > 0
+        && slice.content.content.every(node => isBlock(node) && node.type.name !== "pageTitle");
+}
+export function copyBlocks(slice: Slice): Slice {
     const copy = (node: DocNode): DocNode => {
-        if (isBlock(node)) return node.type.create({ ...node.attrs, blockId: null }, node.content, node.marks);
-        return node;
+        if (node.isText) return node;
+        const content = Fragment.fromArray(node.content.content.map(copy));
+        return node.type.create(isBlock(node) ? { ...node.attrs, blockId: crypto.randomUUID() } : node.attrs, content, node.marks);
     };
     return new Slice(Fragment.fromArray(slice.content.content.map(copy)), slice.openStart, slice.openEnd);
 }
 export function clipboardRows(state: EditorState, rows: { text: string; kind: "paragraph" | "ordered_list" | "unordered_list" }[]): Transaction {
     const tr = state.tr.deleteSelection(), loc = located(tr), at = tr.selection.$from;
+    if (loc?.node.type.name === "mediaBlock") return tr.insertText(rows.map(row => row.text).join(" "));
     if (!loc || !at.parent.inlineContent || loc.node.type.name === "pageTable") return tr.insertText(rows.map(r => r.text).join("\n"));
+    return insertClipboardRows(state, rows.map(row => blankBlock(state.schema, row.kind, row.text)), tr);
+}
+
+export function insertClipboardRows(state: EditorState, nodes: DocNode[], tr = state.tr.deleteSelection()): Transaction {
+    const loc = located(tr), at = tr.selection.$from;
+    if (!loc || !at.parent.inlineContent || nodes.length === 0) return tr.replaceSelection(new Slice(Fragment.fromArray(nodes), 0, 0));
     const { pos, node } = loc, field = at.parent, title = node.type.name === "pageTitle";
     const left = field.content.cut(0, at.parentOffset), right = field.content.cut(at.parentOffset);
-    const nodes: DocNode[] = rows.map(r => blankBlock(state.schema, r.kind, r.text));
+    if (nodes[nodes.length - 1].type.name !== "pageBlock" && right.size) nodes.push(blankBlock(state.schema));
     const last = nodes[nodes.length - 1], endText = last.firstChild!.content.size;
-    nodes[nodes.length - 1] = last.copy(Fragment.from(last.firstChild!.copy(last.firstChild!.content.append(right))));
+    if (right.size) nodes[nodes.length - 1] = last.copy(Fragment.from(last.firstChild!.copy(last.firstChild!.content.append(right))));
     if (title || left.size || node.childCount > 1) {
         const before = field.copy(left);
         nodes.unshift(title ? before : node.copy(node.content.replaceChild(0, before)));
     }
     tr.replaceWith(pos, pos + node.nodeSize, nodes);
-    const end = pos + nodes.slice(0, -1).reduce((n, b) => n + b.nodeSize, 0) + 2 + endText;
+    const end = pos + nodes.slice(0, -1).reduce((n, b) => n + b.nodeSize, 0) + (last.type.name === "pageBlock" ? 2 + endText : last.nodeSize);
     return selectionIn(tr, end).scrollIntoView();
 }
 
@@ -94,10 +120,14 @@ export function identityPlugin(): Plugin {
         appendTransaction(transactions, old, next) {
             if (!transactions.some(tr => tr.docChanged) || transactions.some(tr => tr.getMeta(remoteEdit))) return null;
             const tr = next.tr, prior = indexDoc(old.doc), current = indexDoc(next.doc);
-            // Paste clears copied roots before fitting the slice. A native split may copy the left node's ID.
+            // A native split may copy the left node's ID; explicit paste has already allocated IDs.
             for (const [id, occurrences] of current) {
                 const surplus = occurrences.length - (prior.get(id)?.length ?? 0);
-                if (id && (surplus <= 0 || transactions.some(t => t.getMeta(syncInsert) || t.getMeta("workspace.paste")))) continue;
+                const explicit = transactions.some(t => {
+                    const synced = t.getMeta(syncInsert);
+                    return synced === true || Array.isArray(synced) && synced.includes(id) || !prior.has(id) && t.getMeta("workspace.paste");
+                });
+                if (id && (surplus <= 0 || explicit)) continue;
                 if (!id && occurrences.some(o => o.node.type.name === "pageTitle")) {
                     for (const o of occurrences.filter(o => o.node.type.name === "pageTitle")) tr.setNodeMarkup(o.pos, undefined, { ...o.node.attrs, blockId: old.doc.firstChild!.attrs.blockId });
                 }
@@ -131,20 +161,17 @@ export function identityPlugin(): Plugin {
 }
 export const editing = Extension.create({
     name: "workspaceEditing", priority: 1200,
-    addProseMirrorPlugins: () => [identityPlugin()],
-    addKeyboardShortcuts() {
-        const command = (cmd: Command): boolean => cmd(this.editor.state, this.editor.view.dispatch);
-        return {
-            Escape: () => {
-                const { state, view } = this.editor, place = located(state);
-                if (!place || !state.selection.empty || place.node.type.name === "pageTitle") return false;
-                view.dispatch(state.tr.setSelection(NodeSelection.create(state.doc, place.pos)));
-                return true;
-            },
-            Enter: () => !this.editor.view.composing && command(split),
-            Backspace: () => !this.editor.view.composing && command(backspace),
-            Tab: () => command(indent(false)),
-            "Shift-Tab": () => command(indent(true))
-        };
-    }
+    addProseMirrorPlugins: () => [identityPlugin(), new Plugin({ props: { handleKeyDown(view, event) {
+        if (view.composing || isComposingKey(event) || primaryModifier(event) || otherModifier(event) || event.altKey || !view.editable) return false;
+        const { state } = view;
+        if (event.key === "Escape") {
+            const place = located(state);
+            if (!place || !state.selection.empty || place.node.type.name === "pageTitle") return false;
+            view.dispatch(state.tr.setSelection(NodeSelection.create(state.doc, place.pos)));
+            return true;
+        }
+        const command = event.key === "Tab" ? indent(event.shiftKey) : event.shiftKey ? undefined :
+            event.key === "Enter" ? split : event.key === "Backspace" ? backspace : undefined;
+        return command ? command(state, view.dispatch) : false;
+    } } })]
 });

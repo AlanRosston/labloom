@@ -1,35 +1,79 @@
 <div
+    class="sash"
+    class:vertical={direction === "vertical"}
+    class:dragging
+    role="separator"
+    aria-label={label}
+    aria-orientation={direction}
+    aria-valuenow={Math.round(origin)}
+    aria-valuemin={min}
+    aria-valuemax={max}
     tabindex="0"
-    style:width={direction === "horizontal" ? "100%" : thickness ? `${thickness}px` : "5px"}
-    style:height={direction === "vertical" ? "100%" : thickness ? `${thickness}px` : "5px"}
-    style:cursor={direction === "horizontal" ? "ns-resize" : "ew-resize"}
     {onkeydown}
     {onpointerdown}
     {onpointermove}
     {onpointerup}
-    onpointercancel={onpointerup}
+    onlostpointercapture={cancelDrag}
+    onpointercancel={cancelDrag}
 ></div>
 
 
 <style>
-    div {
-        background-color: var(--c-resizer-background);
-        flex-grow: 0;
-        flex-shrink: 0;
+    .sash {
+        position: relative;
+        flex: none;
         touch-action: none;
+        outline: none;
     }
-    div:hover, div:focus {
-        background-color: var(--c-accent);
+    .sash.vertical {
+        width: var(--ui-sash-size);
+        cursor: ew-resize;
+    }
+    .sash:not(.vertical) {
+        height: var(--ui-sash-size);
+        cursor: ns-resize;
+    }
+    .sash::before, .sash::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+    }
+    .sash::before {
+        background: var(--ui-sash-line, var(--ui-divider));
+    }
+    .sash.vertical::before {
+        inset-block-start: var(--ui-sash-line-start, 0);
+        width: var(--ui-stroke);
+        margin-inline: auto;
+    }
+    .sash:not(.vertical)::before {
+        height: var(--ui-stroke);
+        margin-block: auto;
+    }
+    .sash::after {
+        background: var(--ui-accent);
+        opacity: 0;
+    }
+    .sash:hover::after {
+        opacity: 1;
+        transition: opacity 0s var(--ui-sash-delay);
+    }
+    .sash:is(.dragging, :focus-visible)::after {
+        opacity: 1;
+        transition: none;
     }
 </style>
 
 
 <script lang="ts">
-    import type { XYDirection } from "../types";
+    import { primaryModifier, otherModifier } from "../../keys";
+    import { isComposingKey } from "../../../shared/content/commands";
+    import { type XYDirection } from "../XYDirection";
 
     type Props = {
         direction: XYDirection;
-        thickness?: number;
+        label: string;
         changeCB: (value: number) => void;
         origin: number;
         min?: number;
@@ -39,13 +83,25 @@
         /** Ends the drag before notifying the caller. Receives the unclamped size. */
         onMinExceeded?: (value: number) => void;
         onMaxExceeded?: (value: number) => void;
+        oncommit?: (value: number) => void;
+        oncancel?: () => void;
     };
 
     const {
-        direction, thickness, changeCB, origin, min, max,
-        overflowMargin = 0, onMinExceeded, onMaxExceeded
+        direction,
+        label,
+        changeCB,
+        origin,
+        min,
+        max,
+        overflowMargin = 0,
+        onMinExceeded,
+        onMaxExceeded,
+        oncommit,
+        oncancel
     }: Props = $props();
 
+    let dragging = $state(false);
     let dragStart = 0;
     let dragOrigin = 0;
     let dragMin = -Infinity;
@@ -56,14 +112,14 @@
         return direction === "horizontal" ? event.clientY : event.clientX;
     }
     function onkeydown(event: KeyboardEvent): void {
-        if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
+        if (event.defaultPrevented || isComposingKey(event) || primaryModifier(event) || event.altKey || otherModifier(event) || event.shiftKey) return;
         const decreaseKey = direction === "vertical" ? "ArrowLeft" : "ArrowUp";
         const increaseKey = direction === "vertical" ? "ArrowRight" : "ArrowDown";
         if (event.key !== decreaseKey && event.key !== increaseKey) return;
         event.preventDefault();
         event.stopPropagation();
         const value = origin + (event.key === decreaseKey ? -1 : 1);
-        changeCB(Math.min(max ?? Infinity, Math.max(min ?? -Infinity, value)));
+        (oncommit ?? changeCB)(Math.min(max ?? Infinity, Math.max(min ?? -Infinity, value)));
     }
     function onpointerdown(event: PointerEvent): void {
         if (event.button !== 0) return;
@@ -71,6 +127,7 @@
         if (!handle) return;
         event.preventDefault();
         handle.setPointerCapture(event.pointerId);
+        dragging = true;
         dragStart = getPos(event);
         dragOrigin = origin;
         dragMin = min ?? -Infinity;
@@ -92,6 +149,12 @@
     function onpointerup(event: PointerEvent): void {
         const handle = event.currentTarget as HTMLDivElement | null;
         if (!handle) return;
+        if (dragging && oncommit && getPos(event) !== dragStart) oncommit(Math.min(dragMax, Math.max(dragMin, dragOrigin + getPos(event) - dragStart)));
+        cancelDrag();
         if (handle.hasPointerCapture(event.pointerId)) handle.releasePointerCapture(event.pointerId);
+    }
+    function cancelDrag(): void {
+        if (dragging) oncancel?.();
+        dragging = false;
     }
 </script>

@@ -1,39 +1,140 @@
-{#if knowledgeState.error}
-    <div class="notice error toast"><div>{message(knowledgeState.error)}{#if knowledgeState.error.diagnostic}<details><summary>{t("dialog.details")}</summary><p>{knowledgeState.error.diagnostic}</p></details>{/if}</div><button onclick={() => knowledgeState.error = ""}>{t("dialog.close")}</button></div>
-{:else if knowledgeState.notice}
-    <div class="notice toast" role="status">{knowledgeState.notice}<button onclick={() => notify("")}>{t("dialog.close")}</button></div>
-{/if}
-{#if confirmation.resolve}
-    <div class="shade" popover="manual" {@attach element => element.showPopover()} role="dialog" aria-modal="true" aria-label={confirmation.heading()}>
-        <section class="paper-card confirmation">
-            <h2>{confirmation.heading()}</h2>
-            <p>{confirmation.text()}</p>
-            {#if confirmation.names.length}
-                <ul>
-                    {#each confirmation.names as name, index (index)}
-                        <li>{name || t("dialog.untitled")}</li>
-                    {/each}
-                </ul>
-            {/if}
-            <footer>
-                <button class="button" onclick={() => answer(false)}>{t("dialog.cancel")}</button>
-                <button class="button primary" onclick={() => answer(true)}>{t("dialog.confirm")}</button>
-            </footer>
-        </section>
+{#snippet pageNames(label: string, items: string[], heading: boolean)}
+    <div class="names">
+        {#if heading}<div class="names-label">{label}</div>{/if}
+        <VirtualRows {items} role="list" aria-label={label} tabindex={0}>
+            {#snippet row(name, index)}
+                <div class="page-name" role="listitem" aria-posinset={index + 1} aria-setsize={items.length}>
+                    {name || t("dialog.untitled")}
+                </div>
+            {/snippet}
+        </VirtualRows>
     </div>
+{/snippet}
+
+<PaperDialogs />
+<RestoreDialog />
+<PagePackageDialog />
+
+{#if knowledgeState.error || knowledgeState.notice}
+    {@const error = knowledgeState.error}
+    {@const close = error ? clearError : clearNotice}
+    <TopLayer onEscape={close}>
+        <div class="toast" class:error role={error ? "alert" : "status"}>
+            <div>
+                {error ? message(error) : knowledgeState.notice}
+                {#if error && error.diagnostic}
+                    <details>
+                        <summary>{t("dialog.details")}</summary>
+                        <div class="diagnostic">{error.diagnostic}</div>
+                    </details>
+                {/if}
+            </div>
+            <IconButton icon="close" label={t("dialog.close")} onclick={close} />
+        </div>
+    </TopLayer>
 {/if}
+
+{#if request}
+    {#key request}
+        <ConfirmDialog
+            open={true}
+            title={request.heading()}
+            body={request.text()}
+            danger={request.danger}
+            preventScroll={false}
+            dismissOutside={false}
+            cancelLabel={t("dialog.cancel")}
+            confirmLabel={t("dialog.confirm")}
+            onconfirm={() => answer(true)}
+            oncancel={() => answer(false)}
+        >
+            {#if request.owners.length}
+                {@render pageNames(t("dialog.ownerPages"), request.owners, true)}
+            {/if}
+            {#if names.length}
+                {@render pageNames(t(request.owners.length ? "dialog.recycledPages" : "dialog.affectedPages"), names, request.owners.length > 0)}
+            {/if}
+        </ConfirmDialog>
+    {/key}
+{/if}
+
+
 <style>
-    .shade { position: fixed; inset: 36px 0 0; width: auto; height: auto; margin: 0; border: 0; color: var(--c-ink); z-index: 900; display: grid; place-items: center; padding: 24px; background: #0006; }
-    .confirmation { width: min(520px, 100%); max-height: 80vh; padding: 24px; overflow: auto; }
-    h2 { margin: 0 0 16px; font-size: 19px; }
-    p, li { font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
-    p { white-space: pre-line; }
-    ul { max-height: 240px; overflow: auto; }
-    footer { display: flex; justify-content: flex-end; gap: 12px; margin-top: 24px; }
-    .toast { position: fixed; bottom: 18px; right: 18px; max-width: 600px; z-index: 850; display: flex; gap: 20px; box-shadow: 2px 3px 12px #0002; }
+    .toast {
+        position: fixed;
+        inset: auto var(--ui-space-5) var(--ui-space-5) auto;
+        display: flex;
+        align-items: flex-start;
+        gap: var(--ui-space-4);
+        max-width: min(var(--ui-search-width), calc(100vw - 2 * var(--ui-space-5)));
+        padding: var(--ui-space-3) var(--ui-space-4);
+        border: var(--ui-stroke) solid var(--ui-border);
+        border-radius: var(--ui-radius-panel);
+        background: var(--ui-surface-popup);
+        color: var(--ui-text);
+        box-shadow: var(--ui-shadow-popup);
+        font-size: var(--ui-font-body);
+        overflow-wrap: anywhere;
+    }
+    .toast > div {
+        min-width: 0;
+        align-self: center;
+    }
+    .toast.error {
+        border-color: var(--ui-danger);
+        color: var(--ui-text-danger);
+    }
+    .toast :global(.ui-icon-button) {
+        flex: none;
+    }
+    summary {
+        cursor: pointer;
+        margin-top: var(--ui-space-4);
+    }
+    .diagnostic {
+        margin-top: var(--ui-space-4);
+        max-height: 40vh;
+        overflow: auto;
+        white-space: pre-wrap;
+        user-select: text;
+    }
+    .names {
+        margin-bottom: var(--ui-space-5);
+    }
+    .names-label {
+        margin-bottom: var(--ui-space-1);
+        color: var(--ui-text-secondary);
+    }
+    .names :global(.virtual-rows) {
+        max-height: calc(10 * var(--ui-row-height));
+    }
+    .page-name {
+        display: flex;
+        align-items: center;
+        width: max-content;
+        min-width: 100%;
+        height: var(--ui-row-height);
+        white-space: nowrap;
+    }
 </style>
+
+
 <script lang="ts">
-    import { answer, confirmation, knowledgeState } from "./state.svelte";
-    import { notify } from "./feedback.svelte";
+    import { answer, confirmation } from "./confirmation.svelte";
+    import { knowledgeState, notify } from "./feedback.svelte";
     import { message, t } from "../../i18n.svelte";
+    import PaperDialogs from "./PaperDialogs.svelte";
+    import RestoreDialog from "./RestoreDialog.svelte";
+    import PagePackageDialog from "./PagePackageDialog.svelte";
+    import ConfirmDialog from "../base/ConfirmDialog.svelte";
+    import IconButton from "../base/IconButton.svelte";
+    import TopLayer from "../base/TopLayer.svelte";
+    import VirtualRows from "../base/VirtualRows.svelte";
+
+    const request = $derived(confirmation.current);
+    const names = $derived(request?.names ?? []);
+    const clearError = (): void => {
+        knowledgeState.error = "";
+    };
+    const clearNotice = (): void => notify("");
 </script>

@@ -1,5 +1,6 @@
 import { annotationColors } from "../content/annotations";
-import { type AttributeDefinition, type AttributeFormat, type AttributeValue } from "../types/attributes";
+import { paperTypes } from "../papers/bibliography";
+import { type AttributeDefinition, type AttributeFormat } from "../types/attributes";
 
 const option = (id: string, name: string): { id: string; name: string } => ({ id, name });
 export const builtinAttrs = {
@@ -12,7 +13,17 @@ export const builtinAttrs = {
     pinned: { type: "boolean", name: "固定到侧栏", metadata: {} },
     tags: { type: "multiselect", name: "标签", metadataEditable: true, metadata: { options: [] } },
     links: { type: "page-links", name: "关联页面", metadata: {} },
+    repeat_rule: { type: "repeat-rule", name: "重复", readonly: true, metadata: {} },
+    repeat_series: { type: "page-link", name: "所属系列", readonly: true, metadata: {} },
     paper_files: { type: "files", name: "附件", metadata: {} },
+    paper_type: { type: "select", name: "类型", metadata: { options: paperTypes.map((id, index) => option(id, [
+        "期刊文章", "会议论文", "预印本", "图书", "图书章节", "学位论文", "报告", "网页", "其他"
+    ][index])) } },
+    paper_volume: { type: "string", name: "卷", metadata: {} },
+    paper_issue: { type: "string", name: "期", metadata: {} },
+    paper_pages: { type: "string", name: "页码", metadata: {} },
+    paper_publisher: { type: "string", name: "出版者", metadata: {} },
+    paper_author_names: { type: "json", name: "作者姓名构成", hidden: true, readonly: true, metadata: {} },
     paper_authors: { type: "string", name: "作者", metadata: {} },
     paper_doi: { type: "string", name: "DOI", metadata: {} },
     paper_year: { type: "string", name: "发表时间", metadata: {} },
@@ -38,12 +49,7 @@ export const builtinAttrs = {
     feed_error: { type: "string", name: "错误", hidden: true, readonly: true, metadata: {} },
     feed_failures: { type: "number", name: "连续失败次数", hidden: true, readonly: true, metadata: {} },
     feed_etag: { type: "string", name: "ETag", hidden: true, readonly: true, metadata: {} },
-    feed_last_modified: { type: "string", name: "Last-Modified", hidden: true, readonly: true, metadata: {} },
-    task_status: { type: "select", name: "状态", metadata: { options: [option("todo", "未开始"), option("doing", "进行中"), option("done", "已完成")] } },
-    priority: { type: "select", name: "优先级", metadata: { options: [option("low", "低"), option("normal", "普通"), option("high", "高")] } },
-    schedule_date: { type: "day", name: "日期", metadata: {} },
-    schedule_start: { type: "minute", name: "开始时间", metadata: {} },
-    schedule_end: { type: "minute", name: "结束时间", metadata: {} }
+    feed_last_modified: { type: "string", name: "Last-Modified", hidden: true, readonly: true, metadata: {} }
 } satisfies Record<string, Omit<AttributeDefinition, "id"> & { metadataEditable?: boolean }>;
 
 export function editableBuiltinMetadata(id: BuiltinAttrId): boolean {
@@ -52,25 +58,22 @@ export function editableBuiltinMetadata(id: BuiltinAttrId): boolean {
 }
 
 export type BuiltinAttrId = keyof typeof builtinAttrs;
-export type BuiltinAttrValues = { [Id in BuiltinAttrId]: AttributeValue };
 const common = ["deleted", "independent", "created_at", "modified_at", "recycle_reason", "recycled_at", "pinned", "tags", "links"] as const;
-const schedule = ["schedule_date", "schedule_start", "schedule_end"] as const;
 export const builtinAttrsByPageKind = {
-    editable: [...common],
-    paper: [...common, "paper_files", "paper_authors", "paper_doi", "paper_year", "paper_venue", "paper_url", "paper_abstract", "paper_keywords", "source_snapshot", "reading_position", "paper_annotations"],
+    editable: [...common, "repeat_rule", "repeat_series"],
+    paper: [...common, "paper_files", "paper_type", "paper_volume", "paper_issue", "paper_pages", "paper_publisher", "paper_author_names", "paper_authors", "paper_doi", "paper_year", "paper_venue", "paper_url", "paper_abstract", "paper_keywords", "source_snapshot", "reading_position", "paper_annotations"],
     annotation: [...common, "annotation_file", "annotation_position", "annotation_color", "annotation_quote", "annotation_context", "annotation_extractor"],
-    task: [...common, "task_status", "priority", ...schedule],
-    event: [...common, ...schedule],
     feed: [...common, "feed_url", "feed_status", "feed_refresh", "feed_last_refreshed", "feed_last_checked", "feed_last_added", "feed_error", "feed_failures", "feed_etag", "feed_last_modified"]
 } as const satisfies Record<string, readonly BuiltinAttrId[]>;
+
+// These read-only relationships have a database row only while they have a value.
+export const optionalBuiltinValues: ReadonlySet<string> = new Set<BuiltinAttrId>(["repeat_rule", "repeat_series"]);
 
 export function isBuiltin(id: string): id is BuiltinAttrId {
     return Object.hasOwn(builtinAttrs, id);
 }
 
 // Presentation overrides stay outside the serializable attribute definitions.
-export const builtinValueFormats: Partial<Record<BuiltinAttrId, { display?: AttributeFormat; search?: AttributeFormat }>> = {
-    recycle_reason: { search: () => "" },
-    recycled_at: { search: () => "" },
-    ...Object.fromEntries(["annotation_file", "annotation_position", "annotation_context", "annotation_extractor", "feed_last_refreshed", "feed_last_checked", "feed_last_added", "feed_error", "feed_failures", "feed_etag", "feed_last_modified"].map(id => [id, { search: () => "" }]))
-};
+export const unsearchableBuiltinValues = ["repeat_rule", "created_at", "modified_at", "recycle_reason", "recycled_at", "annotation_file", "annotation_position", "annotation_context", "annotation_extractor", "feed_last_refreshed", "feed_last_checked", "feed_last_added", "feed_error", "feed_failures", "feed_etag", "feed_last_modified"] as const satisfies readonly BuiltinAttrId[];
+export const builtinValueFormats: Partial<Record<BuiltinAttrId, { display?: AttributeFormat; search?: AttributeFormat }>> =
+    Object.fromEntries(unsearchableBuiltinValues.map(id => [id, { search: () => "" }]));

@@ -1,94 +1,137 @@
+import * as i18n from "../../i18n.svelte";
 import { tick } from "svelte";
-import { visits } from "../Tab/activity.svelte";
-import type { IconName } from "../utils/Icon.svelte";
-import type { GroupID, Tab } from "../Tab/defs";
-import { activateTab, addTab, getTabID, splitGroup } from "../Tab/api";
-import { tabState } from "../Tab/state.svelte";
-import { type uuid } from "../../../shared/types/uuid";
-import { type PageKind, type PageRecord } from "../../../shared/types/content";
+import * as activity from "../Tab/activity.svelte";
+import { type Destination } from "./destinations";
+import { type GroupID, type Tab } from "../Tab/defs";
+import { activateTab, addTab, getTabID, setViewParams, splitGroup } from "../Tab/api";
+import * as state from "../Tab/state.svelte";
+import { type View } from "../../../shared/workspace/View";
+import { requestSearchHit, type SearchHit } from "../globalSearch/location";
+import { requestAnchor, requestHighlight } from "../Tab/anchors";
+import { workspaceHistory } from "../../../shared/history/ipc";
 import { type AttributeValue } from "../../../shared/types/attributes";
-import { perform, saveAll, writeFromTab } from "../Knowledge/state.svelte";
+import { copyData } from "../copyData";
+import * as feedback from "../Knowledge/feedback.svelte";
+import { mountedSession, write } from "../Knowledge/pageSessions";
+import * as annotationSlot from "../Knowledge/annotationSlot.svelte";
 
-export const destinations = [
-    { type: "overview", title: "我的花园", icon: "home" },
-    { type: "feed", title: "订阅动态", icon: "feed" },
-    { type: "library", title: "知识库", icon: "library" },
-    { type: "papers", title: "文献库", icon: "book" },
-    { type: "calendar", title: "研究日历", icon: "calendar" },
-    { type: "settings", title: "偏好设置", icon: "settings" },
-    { type: "attributes", title: "属性管理", icon: "settings" },
-    { type: "about", title: "关于知织", icon: "home" }
-] satisfies { type: Exclude<Tab["type"], "page">; title: string; icon: IconName }[];
+import { defaultTable, defaultTrash } from "../../../shared/workspace/table";
+import { defaultOverviewDate, defaultOverviewStatus as status } from "../../../shared/workspace/overview";
+import { defaultCalendar } from "../../../shared/workspace/calendar";
 
-export type Destination = typeof destinations[number]["type"];
+export type { Destination } from "./destinations";
 
-export function openDestination(type: Destination): void {
-    const existing = tabState.groups.flatMap(group => group.tabs).find(tab => tab.type === type);
-    if (existing) activateTab(existing.id);
-    else {
-        const destination = destinations.find(item => item.type === type)!;
-        addTab(tabState.focusedGroupId, { id: getTabID(), title: destination.title, type });
+export const destinationViews: Record<Destination, View> = {
+    overview: { type: "overview", params: { status, date: defaultOverviewDate } },
+    library: { type: "library", params: defaultTable() },
+    papers: { type: "papers", params: defaultTable("papers") },
+    trash: { type: "trash", params: defaultTrash() },
+    calendar: { type: "calendar", params: defaultCalendar },
+    feed: { type: "feed", params: {} },
+    settings: { type: "settings", params: {} },
+    keybindings: { type: "keybindings", params: {} },
+    attributes: { type: "attributes", params: {} },
+    about: { type: "about", params: {} },
+    help: { type: "help", params: {} },
+    licenses: { type: "licenses", params: {} }
+};
+
+function canonical(_key: string, value: unknown): unknown {
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+        return Object.fromEntries(Object.entries(value).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
     }
+    return value;
+}
+export function sameView(left: View | undefined, right: View): boolean {
+    return left?.type === right.type && JSON.stringify(left.params, canonical) === JSON.stringify(right.params, canonical);
+}
+function openView(view: View): Tab {
+    const existing = state.tabState.groups.flatMap(group => group.tabs).find(tab => sameView(tab.view, view));
+    if (existing) {
+        activateTab(existing.id);
+        return existing;
+    }
+    const tab = { id: getTabID(), view: copyData(view) };
+    addTab(state.tabState.focusedGroupId, tab);
+    return tab;
+}
+export function openDestination(type: Destination): Tab {
+    if (type === "feed" || type === "overview" || type === "calendar" || type === "trash") {
+        const focused = state.tabState.groups.find(group => group.id === state.tabState.focusedGroupId);
+        const existing = focused?.tabs.find(tab => tab.view.type === type)
+            ?? state.tabState.groups.flatMap(group => group.tabs).find(tab => tab.view.type === type);
+        if (existing) {
+            activateTab(existing.id);
+            return existing;
+        }
+    }
+    return openView(destinationViews[type]);
+}
+
+export function openViewBlock(pageId: string, blockId: string): void {
+    addTab(state.tabState.focusedGroupId, { id: getTabID(), view: { type: "view-block", params: { pageId, blockId } } });
 }
 
 export function splitCurrent(groupId: GroupID, direction: "horizontal" | "vertical"): GroupID | null {
-    const group = tabState.groups.find(item => item.id === groupId);
+    const group = state.tabState.groups.find(item => item.id === groupId);
     const tab = group?.tabs.find(item => item.id === group.activeTabId);
     const id = splitGroup(groupId, direction);
-    if (id && tab) addTab(id, { ...tab, id: getTabID() });
+    if (id && tab) addTab(id, { id: getTabID(), view: copyData(tab.view) });
     return id;
 }
 async function focusOpenedPage(tabId: string): Promise<void> {
     await tick();
     const find = (): HTMLElement | null => document.querySelector(`[data-tabs-content][data-value="${CSS.escape(tabId)}"] .tiptap`);
-    if (!find() && !await visits.settled(tabId)) return;
-    if (tabState.groups.find(group => group.id === tabState.focusedGroupId)?.activeTabId === tabId) find()?.focus({ preventScroll: true });
+    if (!find() && !await activity.settleTab(tabId)) return;
+    if (state.tabState.groups.find(group => group.id === state.tabState.focusedGroupId)?.activeTabId === tabId) find()?.focus({ preventScroll: true });
 }
-export function openPage(id: string, options: { duplicate?: boolean; anchorId?: string; currentGroup?: boolean; otherGroup?: boolean } = {}): void {
-    let groupId = tabState.focusedGroupId;
-    if (options.otherGroup) groupId = tabState.groups.find(group => group.id !== groupId)?.id ?? splitCurrent(groupId, "horizontal") ?? groupId;
-    const groups = options.currentGroup || options.otherGroup ? tabState.groups.filter(group => group.id === groupId) : tabState.groups;
-    const existing = !options.duplicate && groups.flatMap(group => group.tabs).find(tab => tab.type === "page" && tab.pageId === id);
-    if (existing) {
-        if (existing.type === "page" && options.anchorId) existing.anchorId = options.anchorId;
-        activateTab(existing.id);
-        void focusOpenedPage(existing.id);
-    }
-    else {
-        const tabId = getTabID();
-        addTab(groupId, { id: tabId, title: "页面", type: "page", pageId: id as uuid, anchorId: options.anchorId });
-        void focusOpenedPage(tabId);
-    }
+export function locateAnnotation(paperId: string, fileId: string, id: string, returnTabId?: string): void {
+    const local = state.tabState.groups.find(group => group.id === state.tabState.focusedGroupId);
+    const currentGroup = local?.tabs.some(tab => tab.view.type === "page" && tab.view.params.page.id === paperId);
+    openPage(paperId, { fileId, currentGroup, highlight: { id, returnTabId } });
 }
-export async function openTarget(target: { kind: "page" | "block"; id: string }, otherGroup = false): Promise<void> {
-    const resolved = await window.api.knowledge.resolve(target);
-    if (!resolved || resolved.status === "deleted") {
-        const { notify } = await import("../Knowledge/feedback.svelte"); notify("目标已删除"); return;
-    }
-    if (target.kind === "page") openPage(target.id, { otherGroup });
-    else {
-        // Existing references expose no owner page, so use the indexed backlinks lookup through a containing page search.
-        let offset = 0;
-        const keyword = resolved.text.trim().slice(0, 80);
-        while (true) {
-            const result = await window.api.knowledge.list({ keyword, limit: 100, offset });
-            for (const page of result.items) {
-                const record = await window.api.knowledge.get(page.id);
-                if (record.blocks[target.id]) {
-                    openPage(page.id, { otherGroup, anchorId: target.id }); return;
-                }
-            }
-            offset += result.items.length;
-            if (!result.items.length || offset >= result.total) return;
+export function openPage(id: string, options: { highlight?: { id: string; returnTabId?: string }; duplicate?: boolean; fileId?: string; anchorId?: string; currentGroup?: boolean; otherGroup?: boolean; searchHit?: SearchHit } = {}): void {
+    let groupId = state.tabState.focusedGroupId;
+    if (options.otherGroup) groupId = state.tabState.groups.find(group => group.id !== groupId)?.id ?? splitCurrent(groupId, "horizontal") ?? groupId;
+    const groups = options.currentGroup || options.otherGroup ? state.tabState.groups.filter(group => group.id === groupId) : state.tabState.groups;
+    const existing = options.duplicate ? undefined : groups.flatMap(group => group.tabs).find(tab => tab.view.type === "page" && tab.view.params.page.id === id);
+    const tabId = existing ? existing.id : getTabID();
+    if (existing && options.highlight?.returnTabId) {
+        const session = mountedSession(tabId, id);
+        const slot = session && annotationSlot.slotFor(session);
+        if (slot?.adjustment || slot?.startingAdjustment) {
+            activateTab(tabId);
+            return;
         }
     }
+    if (options.anchorId) requestAnchor(tabId, options.anchorId);
+    if (options.highlight && options.fileId) requestHighlight(tabId, options.fileId, options.highlight.id, options.highlight.returnTabId);
+    const hit = options.searchHit;
+    if (hit) requestSearchHit(tabId, hit);
+    const openPanel = hit && (hit.match.field === "attribute" || hit.kind === "paper");
+    const panel = openPanel ? { showProperties: true, paperSidebar: "info" as const } : {};
+    const file = options.fileId ? { fileId: options.fileId } : {};
+    if (existing?.view.type === "page") {
+        if (openPanel || options.fileId) setViewParams(tabId, { ...existing.view.params, ...panel, ...file });
+        activateTab(tabId);
+    }
+    else addTab(groupId, { id: tabId, view: { type: "page", params: { page: { kind: "page", id }, ...panel, ...file } } });
+    void focusOpenedPage(tabId);
+}
+export async function openTarget(target: { kind: "page" | "block"; id: string }, otherGroup = false): Promise<void> {
+    const resolved = await window.api.pages.resolve(target);
+    if (!resolved || resolved.status === "deleted") {
+        const { notify } = await import("../Knowledge/feedback.svelte");
+        notify(i18n.t("shell.targetDeleted"));
+        return;
+    }
+    if (target.kind === "page") openPage(target.id, { otherGroup });
+    else if (resolved.ownerId) openPage(resolved.ownerId, { otherGroup, anchorId: target.id });
 }
 
-export function createPage(kind: PageKind = "editable", initial: Record<string, AttributeValue> = {}): void {
-    const source = tabState.groups.find(group => group.id === tabState.focusedGroupId)?.activeTabId;
-    void perform(async () => {
-        const create = (): Promise<PageRecord> => window.api.knowledge.create(kind, "", initial, undefined, source ?? undefined);
-        const page = source ? await writeFromTab(source, create) : await saveAll() && await create();
-        if (page) openPage(page.id);
+export function createPage(initial: Record<string, AttributeValue> = {}, kind: "editable" | "paper" = "editable"): void {
+    void feedback.perform(async () => {
+        const page = await write(() => window.api.pages.create(workspaceHistory, "", initial, undefined, kind));
+        openPage(page.id);
     });
 }

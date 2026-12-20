@@ -1,14 +1,20 @@
 import { resolve } from "node:path";
+import typia from "@typia/unplugin/vite";
 import { defineConfig } from "electron-vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { viteStaticCopy } from "vite-plugin-static-copy";
+import { ipcValidators } from "./ipcValidators";
 
 export default defineConfig({
     main: {
+        plugins: [ipcValidators()],
         build: {
             outDir: "dist/main",
             rollupOptions: {
-                input: resolve("main/index.ts")
+                input: {
+                    index: resolve("main/index.ts"), workspaceCheck: resolve("main/storage/workspaceCheckWorker.ts"),
+                    bibTeX: resolve("main/papers/bibTeXWorker.ts")
+                }
             }
         }
     },
@@ -31,23 +37,31 @@ export default defineConfig({
     },
     renderer: {
         root: "renderer",
+        worker: { format: "es" },
+        optimizeDeps: { entries: ["index.html", "components/Editor/codeWorker.ts"] },
         server: {
             port: 15173
         },
         build: {
             outDir: "dist/renderer",
+            assetsInlineLimit: file => /[/\\]katex[/\\]dist[/\\]fonts[/\\]/u.test(file) ? false : undefined,
             rollupOptions: {
                 input: resolve("renderer/index.html")
             }
         },
         plugins: [
+            typia({ include: [/[/\\]Tab[/\\]restore\.ts$/], tsconfig: resolve("configs/tsconfig.web.json") }),
             svelte({ configFile: resolve("configs/svelte.config.js") }),
-            // pdf.js fetches these at runtime, see renderer/components/Reader/pdfjs.ts.
+            // Serve PDF.js runtime assets and the licenses for bundled fonts and icons.
             viteStaticCopy({
                 targets: [{
                     src: "../node_modules/pdfjs-dist/{cmaps,iccs,standard_fonts,wasm}/*",
                     dest: "pdfjs",
                     rename: { stripBase: 2 }
+                }, {
+                    src: "assets/fonts/*.txt",
+                    dest: "licenses",
+                    rename: { stripBase: true }
                 }]
             })
         ]

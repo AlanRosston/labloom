@@ -1,10 +1,4 @@
-@font-face {
-    font-family: "Nunito";
-    src: url("../assets/fonts/nunito.ttf") format("truetype");
-    font-style: normal;
-    font-weight: 200 900;
-    font-display: swap;
-}
+@import "./ui-tokens.css";
 
 @font-face {
     font-family: "JetBrains Mono";
@@ -25,21 +19,25 @@
 }
 
 ::selection {
-    background-color: var(--c-selection);
+    background-color: var(--ui-text-selection);
 }
 
 ::-moz-selection {
-    background-color: var(--c-selection);
+    background-color: var(--ui-text-selection);
+}
+
+:root[data-theme="dark"] {
+    color-scheme: dark;
 }
 
 body {
     margin: 0;
     height: 100vh;
     width: 100vw;
-    color: var(--c-ink);
-    background: var(--c-cream);
-    font-size: var(--font-body);
-    font-family: "Nunito", "PingFang SC", "Microsoft YaHei", ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI Variable Display", "Segoe UI", Helvetica, "Apple Color Emoji", "Noto Sans Arabic", "Noto Sans Hebrew", Arial, sans-serif, "Segoe UI Emoji", "Segoe UI Symbol";
+    color: var(--ui-text);
+    background: var(--ui-surface-window);
+    font-size: var(--ui-font-body);
+    font-family: var(--ui-font-family);
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
@@ -55,32 +53,24 @@ body {
     overflow: clip;
 }
 
-.tiptap.ProseMirror {
-    min-height: 100cqh;
-    width: 100%;
-    cursor: text;
-    display: flex;
-    flex-flow: column nowrap;
-    gap: .125em;
-    padding: 16px 48px 20cqh;
-}
-
-
 *[contenteditable]:not([contenteditable="false"]) {
     -webkit-user-modify: read-write-plaintext-only;
 }
 
 /* Synchronizing a page changes editability, but its text keeps the same line breaks. */
-.tiptap.ProseMirror *, [contenteditable]:not(.ProseMirror):not([contenteditable="false"]) * {
-    white-space: pre-wrap;
-    word-wrap: normal;
-    word-break: break-word;
-    overflow-wrap: break-word;
+@scope (.tiptap.ProseMirror, [contenteditable]:not(.ProseMirror):not([contenteditable="false"])) to ([data-editor-ui]) {
+    :where(:scope).tiptap.ProseMirror *, :where(:scope)[contenteditable]:not(.ProseMirror):not([contenteditable="false"]) * {
+        white-space: pre-wrap;
+        word-wrap: normal;
+        word-break: break-word;
+        overflow-wrap: break-word;
+    }
 }
 
-/* Parked tab panels keep their layout. Their controls stay outside keyboard navigation. */
-.group-content [data-tabs-content][hidden] :is(button, input, textarea, select, a, summary, [tabindex]:not(.ProseMirror)) {
-    interactivity: inert;
+:where([data-editor-ui]) {
+    white-space: normal;
+    word-break: normal;
+    overflow-wrap: normal;
 }
 
 button, input, textarea, select {
@@ -93,8 +83,8 @@ button, a, input, select, textarea, summary {
 }
 
 :focus-visible {
-    outline: 3px solid var(--c-border-focus);
-    outline-offset: 3px;
+    outline: var(--ui-focus-width) solid var(--ui-focus);
+    outline-offset: var(--ui-focus-offset);
 }
 
 input, textarea, [contenteditable="true"] {
@@ -102,8 +92,8 @@ input, textarea, [contenteditable="true"] {
 }
 
 button:disabled {
-    cursor: not-allowed;
-    opacity: .45;
+    cursor: default;
+    opacity: var(--ui-disabled-opacity);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -115,10 +105,6 @@ button:disabled {
     button:hover, button:active {
         transform: none !important;
     }
-}
-
-.tiptap.ProseMirror {
-    font-size: var(--reading-font-size, 16px);
 }
 
 :root[data-motion="off"] *, :root[data-motion="off"] *::before, :root[data-motion="off"] *::after {

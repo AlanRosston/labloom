@@ -5,6 +5,7 @@
         "../renderer/env.d.ts",
         "../renderer/**/*",
         "../renderer/**/*.svelte",
+        "../renderer/assets/licenses.json",
         "../preload/*.d.ts",
         "../shared/**/*",
         "../locales/*.json"
@@ -19,6 +20,7 @@
         "useDefineForClassFields": true,
         "strict": true,
         "checkJs": true,
+        "types": [],
         "lib": ["ESNext", "DOM", "DOM.Iterable"]
     }
 }

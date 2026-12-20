@@ -1,64 +1,196 @@
-<div class="file-input">
-    {#if definition.type === "file" && files[0]}
-        <button class="file-name" title={files[0].originalName} onclick={() => openFile(files[0])}>{files[0].originalName}</button>
-        {#if !disabled}<button class="text-button" onclick={() => onchange(null)}>清空</button>{/if}
-    {/if}
-    <Popover.Root bind:open={expanded}>
-        <Popover.Trigger class="file-trigger" title={display(definition, value, { fileName })} aria-label={definition.name + "文件列表"}>
-            {definition.type === "files" ? display(definition, value, { fileName }) || (disabled ? "未填写" : "添加文件") : disabled ? "文件" : "添加文件"}
-        </Popover.Trigger>
-        <Popover.Portal><Popover.Content class="compact-menu file-menu" sideOffset={4} collisionPadding={8}>
-            {#each files as file (file.id)}
-                <div class="file-row">
-                    <button class="file-name" title={file.originalName} onclick={() => openFile(file)}>{file.originalName}</button>
-                    {#if !disabled}<button class="text-button" aria-label={`移除${file.originalName}`} onclick={() => remove(file.id)}>{definition.type === "file" ? "清空" : "移除"}</button>{/if}
-                </div>
-            {:else}<span class="muted">没有文件</span>{/each}
-            {#if !disabled}
-                {#if session}<button class="compact-item" disabled={busy} onclick={add}>{busy ? "正在添加…" : "添加文件"}</button>
-                {:else}
-                    <input type="search" aria-label="搜索文件" placeholder="搜索文件名…" bind:value={query} />
-                    <div class="choices">{#each choices.filter(file => !ids.includes(file.id) && file.originalName.toLocaleLowerCase().includes(query.toLocaleLowerCase())) as file (file.id)}
-                        <button class="compact-item" onclick={() => choose(file.id)}>{file.originalName}</button>
-                    {:else}<span class="muted">没有可选文件</span>{/each}</div>
-                {/if}
-                {#if definition.type === "files" && ids.length}<button class="compact-item" onclick={() => onchange([])}>清空</button>{/if}
+{#snippet contents()}
+    {#each files as file (file.id)}
+        <div class="file-row">
+            {#if openPaperPDF}
+                <Menu
+                    context
+                    items={[{ label: t("library.openFile"), icon: actionIcons.openExternal, onselect: () => external(file) }]}
+                >
+                    {#snippet trigger({ props })}
+                        <TextButton
+                            {...props}
+                            class="file-name"
+                            text={file.originalName}
+                            onclick={() => file.mediaType === "application/pdf" ? openPaperPDF?.(file.id) : external(file)}
+                        />
+                    {/snippet}
+                </Menu>
+            {:else}
+                <TextButton class="file-name" text={file.originalName} onclick={() => openFile(file)} />
             {/if}
-            {#if error}<p class="error">{message(error)}</p>{/if}
-        </Popover.Content></Popover.Portal>
-    </Popover.Root>
-</div>
-{#if preview}<AttachmentReader file={preview} onclose={() => preview = null} />{/if}
+            {#if !disabled}
+                <IconButton
+                    icon="close"
+                    label={t("property.removeItem", { name: file.originalName })}
+                    onclick={() => remove(file.id)}
+                />
+            {/if}
+        </div>
+    {:else}
+        <span class="muted">{t("property.noFiles")}</span>
+    {/each}
+    {#if !disabled}
+        {#if session || onstage}
+            <Button icon="add" disabled={busy} onclick={add}>{t(busy ? "property.addingFile" : "property.addFile")}</Button>
+        {:else}
+            <Input
+                search
+                label={t("property.findFile")}
+                clearLabel={t("shell.clearFilter")}
+                placeholder={t("property.findFile")}
+                bind:value={query}
+            />
+            {#each choices.filter(file => !ids.includes(file.id) && file.originalName.toLocaleLowerCase().includes(query.toLocaleLowerCase())) as file (file.id)}
+                <TextButton text={file.originalName} onclick={() => choose(file.id)} />
+            {:else}
+                <span class="muted">{t("property.noFileChoices")}</span>
+            {/each}
+        {/if}
+        {#if definition.type === "files" && ids.length}
+            <Button variant="text" onclick={() => onchange([])}>{t("property.clear", { name: propertyName(definition) })}</Button>
+        {/if}
+    {/if}
+    {#if error}<div data-paragraph role="alert">{message(error)}</div>{/if}
+{/snippet}
+{#if openPaperPDF || inline}
+    <div class="inline-files">{@render contents()}</div>
+{:else}
+    <div class="file-input">
+        {#if definition.type === "file" && files[0]}
+            <TextButton class="file-name" text={files[0].originalName} onclick={() => openFile(files[0])} />
+            {#if !disabled}
+                <IconButton
+                    class="file-clear"
+                    icon="close"
+                    label={t("property.clear", { name: files[0].originalName })}
+                    onclick={() => onchange(null)}
+                />
+            {/if}
+        {/if}
+        <Popover
+            label={t("property.files", { name: propertyName(definition) })}
+            bind:open={expanded}
+            contentProps={{ class: "file-menu" }}
+        >
+            {#snippet trigger({ props })}
+                <TextButton
+                    {...props}
+                    class="file-trigger"
+                    aria-label={t("property.files", { name: propertyName(definition) })}
+                    text={definition.type === "files" ? display(definition, value, { fileName }) || t(disabled ? "property.empty" : "property.addFile") : t(disabled ? "attributeType.file" : "property.addFile")}
+                />
+            {/snippet}
+            {@render contents()}
+        </Popover>
+    </div>
+{/if}
+{#if preview}
+    {#await import("./AttachmentReader.svelte") then { default: AttachmentReader }}<AttachmentReader file={preview} onclose={() => preview = null} />{/await}
+{/if}
+
+
 <style>
-    .file-input { display: flex; align-items: center; gap: 4px; height: var(--button-height); min-width: 0; }
-    .file-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; color: inherit; }
-    .file-name:hover { text-decoration: underline; }
-    .text-button { flex-shrink: 0; font-size: inherit; }
-    :global(.file-trigger) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; font-size: inherit; }
-    :global(.file-menu) { width: min(360px, calc(100vw - 24px)); max-height: min(420px, calc(100vh - 48px)); overflow: auto; }
-    .file-row { display: flex; align-items: center; gap: 8px; min-height: var(--property-row-height); }
-    input { width: 100%; height: var(--button-height); margin-block: 4px; padding-inline: 6px; border: var(--border-width) solid var(--c-line); background: var(--c-paper); color: inherit; }
-    .choices { max-height: 240px; overflow: auto; }
-    .muted { color: var(--c-muted); }
-    .error { color: var(--c-reader-error-text); overflow-wrap: anywhere; }
+    .file-input, .file-row {
+        display: flex;
+        align-items: center;
+        min-width: 0;
+        gap: var(--ui-space-2);
+    }
+    .inline-files {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--ui-space-1);
+        justify-items: start;
+    }
+    .inline-files .file-row {
+        width: 100%;
+    }
+    .file-row {
+        min-height: var(--ui-row-height);
+    }
+    :global(.file-name) {
+        flex: 1;
+    }
+    .file-input :global(.file-clear) {
+        opacity: 0;
+        width: 0;
+        overflow: hidden;
+    }
+    .file-input:is(:hover, :focus-within) :global(.file-clear), :global(.property:is(:hover, :focus-within)) .file-input :global(.file-clear) {
+        width: var(--ui-icon-large);
+        opacity: 1;
+    }
+    :global(.file-menu) {
+        display: grid;
+        gap: var(--ui-space-2);
+        width: var(--ui-properties-width);
+    }
+    .muted {
+        color: var(--ui-text-secondary);
+    }
+    [role="alert"] {
+        color: var(--ui-danger);
+    }
 </style>
+
+
 <script lang="ts">
-    import { failure, message, type ErrorValue } from "../../i18n.svelte";
-    import { Popover } from "bits-ui";
+    import { actionIcons } from "../utils/commandIcons";
+    import { t, failure, message, type ErrorValue } from "../../i18n.svelte";
+    import Menu from "../base/Menu.svelte";
+    import Popover from "../base/Popover.svelte";
+    import Button from "../base/Button.svelte";
+    import TextButton from "../base/TextButton.svelte";
+    import IconButton from "../base/IconButton.svelte";
+    import Input from "../base/Input.svelte";
+    import { propertyControls } from "./propertyControls";
+    import { propertyName } from "./attributeLabels";
     import { display } from "../../../shared/attrs/format";
     import { type AttributeDefinition, type AttributeValue } from "../../../shared/types/attributes";
     import { type Attachment } from "../../../shared/types/papers";
-    import { type PageSession, knowledgeState, writeFromTab } from "./state.svelte";
-    import AttachmentReader from "./AttachmentReader.svelte";
-    let { definition, value, session, disabled = false, onchange }: { definition: AttributeDefinition; value: AttributeValue; session?: PageSession; disabled?: boolean; onchange: (value: AttributeValue) => void } = $props();
+    import { type PageSession } from "./pageSession.svelte";
+    import { knowledgeState } from "./feedback.svelte";
+    import { write } from "./pageSessions";
+
+    type Props = {
+        definition: AttributeDefinition;
+        value: AttributeValue;
+        session?: PageSession;
+        disabled?: boolean;
+        openPaperPDF?: (id: string) => void;
+        inline?: boolean;
+        onstage?: (ids: string[]) => boolean;
+        onchange: (value: AttributeValue) => void;
+    };
+
+    let {
+        definition,
+        value,
+        session,
+        disabled = false,
+        openPaperPDF,
+        inline = false,
+        onstage,
+        onchange
+    }: Props = $props();
+    const services = propertyControls();
     const ids = $derived((Array.isArray(value) ? value : typeof value === "string" ? [value] : []) as string[]);
-    let files = $state<Attachment[]>([]), choices = $state<Attachment[]>([]), preview = $state<Attachment | null>(null);
-    let expanded = $state(false), busy = $state(false), error = $state<ErrorValue>(""), query = $state("");
+    let files = $state<Attachment[]>([]);
+    let choices = $state<Attachment[]>([]);
+    let preview = $state<Attachment | null>(null);
+    let expanded = $state(false);
+    let busy = $state(false);
+    let error = $state<ErrorValue>("");
+    let query = $state("");
     const fileName = (id: string): string | undefined => files.find(file => file.id === id)?.originalName;
     $effect(() => {
         const current = [...ids];
+        if (!current.length) {
+            files = [];
+            return;
+        }
         let active = true;
-        void window.api.knowledge.files(current).then(result => {
+        void services.files(current).then(result => {
             if (active) files = result;
         }, problem => {
             if (active) error = failure(problem);
@@ -68,10 +200,10 @@
         };
     });
     $effect(() => {
-        if (!expanded || session || disabled) return;
+        if (!expanded || session || onstage || disabled) return;
         void knowledgeState.change.seq;
         let active = true;
-        void window.api.knowledge.files().then(result => {
+        void services.files().then(result => {
             if (active) choices = result;
         }, problem => {
             if (active) error = failure(problem);
@@ -87,23 +219,45 @@
         onchange(definition.type === "file" ? id : [...ids, id]);
         if (definition.type === "file") expanded = false;
     }
+    async function external(file: Attachment): Promise<void> {
+        try {
+            await services.openFile(file.id);
+        }
+        catch (problem) {
+            error = failure(problem);
+        }
+    }
     async function openFile(file: Attachment): Promise<void> {
         try {
             if (file.mediaType === "application/pdf") preview = file;
-            else await window.api.knowledge.openFile(file.id);
+            else await services.openFile(file.id);
         }
         catch (problem) {
-            error = failure(problem); expanded = true;
+            error = failure(problem);
+            expanded = true;
         }
     }
     async function add(): Promise<void> {
-        if (!session?.state.page) return;
+        if (!session?.state.page && !onstage) return;
         busy = true;
         try {
             const current = session;
-            await writeFromTab(current.tabId, async () => {
-                if (await window.api.knowledge.importFiles(current.state.page!.id, definition.id, current.tabId)) await current.reread([current.state.page!.id]);
-            });
+            const api = window.api, pageId = current?.state.page?.id, attribute = definition.id;
+            const paths = await api.attachments.choose("file", definition.type === "files");
+            if (!paths.length) return;
+            const staged = await api.attachments.stagePaths(paths, false, true, undefined, pageId);
+            const ids = staged.files.map(file => file.id);
+            let handedOff = false;
+            try {
+                if (onstage) handedOff = onstage(ids);
+                else if (current && pageId) await write(async () => {
+                    await api.papers.attachImported(ids, pageId, attribute, current.source);
+                    await current.reread([pageId]);
+                });
+            }
+            finally {
+                if (!handedOff) await api.attachments.releaseHandoffs(ids, true);
+            }
             error = "";
         }
         catch (problem) {

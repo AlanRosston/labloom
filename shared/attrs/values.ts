@@ -1,27 +1,33 @@
 import { LabloomError } from "../failure";
 import { type LinkTarget } from "../types/content";
+import { validRepeatRule } from "../content/repeat";
 import { validTimeSeconds } from "../content/time";
 import { attributeTypes, type AttributeDefinition, type AttributeMetadata, type AttributeType, type AttributeValue } from "../types/attributes";
 
-const optionMetadata = {
-    initial: { options: [] },
-    validate(value: Record<string, unknown>): boolean {
-        const options = value.options;
-        return Object.keys(value).length === 1 && Array.isArray(options) && options.length <= 10000
-            && options.every(item => record(item) && Object.keys(item).length === 2 && typeof item.id === "string" && !!item.id
-                && typeof item.name === "string" && !!item.name.trim() && item.name.length <= 100)
-            && new Set(options.map(item => item.id)).size === options.length
-            && new Set(options.map(item => item.name)).size === options.length;
-    }
-};
-type ValueRule = ({ empty: null | "" | readonly [] } | { default: AttributeValue }) & { metadata?: typeof optionMetadata; target?: "page" | "file" };
+type OptionMetadataRule = { initial: AttributeMetadata; validate(value: Record<string, unknown>): boolean };
+function optionMetadata(status = false): OptionMetadataRule {
+    return {
+        initial: { options: [] },
+        validate(value: Record<string, unknown>): boolean {
+            const options = value.options;
+            return Object.keys(value).length === 1 && Array.isArray(options)
+                && options.every(item => record(item) && Object.keys(item).length === (status ? 3 : 2)
+                    && (!status || item.group === "incomplete" || item.group === "complete") && typeof item.id === "string" && !!item.id
+                    && typeof item.name === "string" && !!item.name.trim())
+                && new Set(options.map(item => item.id)).size === options.length
+                && new Set(options.map(item => item.name)).size === options.length;
+        }
+    };
+}
+type ValueRule = ({ empty: null | "" | readonly [] } | { default: AttributeValue }) & { metadata?: OptionMetadataRule; target?: "page" | "file" };
 const valueRules = {
     boolean: { default: false },
     string: { empty: "" }, url: { empty: "" },
     number: { empty: null }, minute: { empty: null }, hour: { empty: null },
-    day: { empty: null }, month: { empty: null }, year: { empty: null }, recurrence: { empty: null },
-    select: { empty: null, metadata: optionMetadata }, "page-link": { empty: null, target: "page" }, file: { empty: null, target: "file" }, json: { empty: null },
-    multiselect: { empty: [], metadata: optionMetadata }, "page-links": { empty: [], target: "page" }, files: { empty: [], target: "file" }
+    day: { empty: null }, month: { empty: null }, year: { empty: null }, recurrence: { empty: null }, "repeat-rule": { empty: null },
+    status: { empty: null, metadata: optionMetadata(true) },
+    select: { empty: null, metadata: optionMetadata() }, "page-link": { empty: null, target: "page" }, file: { empty: null, target: "file" }, json: { empty: null },
+    multiselect: { empty: [], metadata: optionMetadata() }, "page-links": { empty: [], target: "page" }, files: { empty: [], target: "file" }
 } as const satisfies Record<AttributeType, ValueRule>;
 
 export function attributeTargetKind(type: AttributeType): "page" | "file" | undefined {
@@ -49,8 +55,11 @@ export function validateMetadata(type: AttributeType, value: unknown): asserts v
 }
 
 export function convertMetadata(from: AttributeType, to: AttributeType, value: AttributeMetadata): AttributeMetadata {
-    return from === to || (["select", "multiselect"].includes(from) && ["select", "multiselect"].includes(to))
-        ? structuredClone(value) : defaultMetadata(to);
+    if (from === to) return structuredClone(value);
+    if (value.options && "metadata" in valueRules[to]) {
+        return { options: value.options.map(({ id, name }) => to === "status" ? { id, name, group: "incomplete" } : { id, name }) };
+    }
+    return defaultMetadata(to);
 }
 
 export function nullable(type: AttributeType): boolean {
@@ -82,17 +91,23 @@ export function validUUID(value: unknown): value is string {
     return typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 }
 
-export function jsonValue(value: unknown, depth = 0): value is AttributeValue {
-    if (depth > 40) return false;
+export function jsonValue(value: unknown, seen = new Map<object, boolean>()): value is AttributeValue {
     if (value === null || typeof value === "boolean" || typeof value === "string") return true;
     if (typeof value === "number") return Number.isFinite(value);
-    if (Array.isArray(value)) return value.every(item => jsonValue(item, depth + 1));
-    return record(value) && Object.entries(value).every(([key, item]) => !["__proto__", "constructor", "prototype"].includes(key) && jsonValue(item, depth + 1));
+    if (typeof value !== "object") return false;
+    // A completed subtree may be shared. Encountering one still being checked is a cycle.
+    const cached = seen.get(value);
+    if (cached !== undefined) return cached;
+    seen.set(value, false);
+    const valid = Array.isArray(value) ? value.every(item => jsonValue(item, seen)) :
+        Object.entries(value).every(([key, item]) => !["__proto__", "constructor", "prototype"].includes(key) && jsonValue(item, seen));
+    seen.set(value, valid);
+    return valid;
 }
 
 export function validateDefinition(value: unknown): asserts value is AttributeDefinition {
     if (!record(value) || typeof value.id !== "string" || !attributeTypes.includes(value.type as never) || !record(value.metadata)) throw new LabloomError({ kind: "attribute-invalid-definition" });
-    if (typeof value.name !== "string" || !value.name.trim() || value.name.length > 100) throw new LabloomError({ kind: "attribute-invalid-name" });
+    if (typeof value.name !== "string" || !value.name.trim()) throw new LabloomError({ kind: "attribute-invalid-name" });
     if ([value.hidden, value.readonly].some(flag => flag !== undefined && typeof flag !== "boolean")) throw new LabloomError({ kind: "attribute-invalid-permissions" });
     validateMetadata(value.type as AttributeType, value.metadata);
 }
@@ -110,7 +125,7 @@ export function validateValue(definition: AttributeDefinition, value: unknown): 
             break;
         case "minute": case "hour": case "day": case "month": case "year": valid = validTimeSeconds(definition.type, value);
             break;
-        case "select": valid = typeof value === "string" && options.some(option => option.id === value);
+        case "status": case "select": valid = typeof value === "string" && options.some(option => option.id === value);
             break;
         case "multiselect": valid = Array.isArray(value) && new Set(value).size === value.length && value.every(id => options.some(option => option.id === id));
             break;
@@ -129,6 +144,8 @@ export function validateValue(definition: AttributeDefinition, value: unknown): 
         }
         case "recurrence": valid = record(value) && Object.keys(value).length === 2 && Number.isSafeInteger(value.every) && Number(value.every) > 0 && ["minute", "hour", "day", "week", "month"].includes(String(value.unit));
             break;
+        case "repeat-rule": valid = validRepeatRule(value);
+            break;
         case "json": valid = jsonValue(value);
             break;
     }
@@ -138,13 +155,13 @@ export function validateValue(definition: AttributeDefinition, value: unknown): 
 export function encodeValue(definition: AttributeDefinition, value: AttributeValue): string | number | null {
     validateValue(definition, value);
     if (definition.type === "boolean") return value ? 1 : 0;
-    if (definition.type === "recurrence") return value === null ? null : JSON.stringify(value);
+    if (definition.type === "recurrence" || definition.type === "repeat-rule") return value === null ? null : JSON.stringify(value);
     if (["json", "multiselect", "page-links", "files"].includes(definition.type)) return JSON.stringify(value);
     return value as string | number | null;
 }
 
 export function decodeValue(definition: AttributeDefinition, value: unknown): AttributeValue {
-    let result = definition.type === "recurrence" && typeof value === "string" ? JSON.parse(value) : value;
+    let result = (definition.type === "recurrence" || definition.type === "repeat-rule") && typeof value === "string" ? JSON.parse(value) : value;
     if (definition.type === "boolean") {
         if (value !== 0 && value !== 1) throw new LabloomError({ kind: "attribute-invalid-boolean" });
         result = value === 1;

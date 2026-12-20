@@ -1,82 +1,428 @@
-<section class="manager">
-    <nav aria-label="属性定义">
-        <button class="button" onclick={create}>新建属性</button>
-        {#each [true, false] as builtin (builtin)}
-            <h3>{builtin ? "内置属性" : "自定义属性"}</h3>
-            {#each definitions.filter(item => isBuiltin(item.id) === builtin && !item.hidden && item.id !== "deleted") as item (item.id)}
-                <button class="definition" class:active={draft?.id === item.id} onclick={() => select(item.id)}><span>{item.name || item.id}</span><small>{labels[item.type]}</small></button>
-            {/each}
-        {/each}
-    </nav>
-    <div class="manager-body">
-        {#if draft}
-            <label>名称<input bind:value={draft.name} maxlength="100" disabled={isBuiltin(draft.id)} /></label>
-            <label>类型<select value={draft.type} onchange={event => {
-                const type = event.currentTarget.value as AttributeType;
-                draft = { ...draft!, type, metadata: convertMetadata(draft!.type, type, draft!.metadata) };
-            }} disabled={isBuiltin(draft.id)}>{#each attributeTypes.filter(type => type !== "recurrence" || draft?.type === "recurrence") as type (type)}<option value={type}>{labels[type]}</option>{/each}</select></label>
-            {#if draft.type === "select" || draft.type === "multiselect"}
-                <p class="muted">选项改名会保留原有选择；移除选项前会预览影响。</p>
-                <div bind:this={optionsRoot}>
-                    {#each draft.metadata.options ?? [] as option (option.id)}
-                        <div class="option"><input bind:value={option.name} aria-label="选项名称" disabled={isBuiltin(draft.id) && !editableBuiltinMetadata(draft.id)} /><button class="text-button" disabled={isBuiltin(draft.id) && !editableBuiltinMetadata(draft.id)} onclick={() => draft!.metadata.options = draft!.metadata.options!.filter(item => item.id !== option.id)}>移除</button></div>
+<div class="manager" bind:clientWidth={width}>
+    <div class="pane" style:width={paneWidth + "px"}>
+        <div class="create">
+            <Button icon="add" disabled={busy} onclick={create}>{t("attributes.create")}</Button>
+            <Input
+                search
+                label={t("property.search")}
+                placeholder={t("property.search")}
+                clearLabel={t("shell.clearFilter")}
+                bind:value={query}
+            />
+        </div>
+        <div class="definitions" role="listbox" aria-label={t("command.attributes")} bind:this={list}>
+            {#each groups as group (group.title)}
+                <div role="group" aria-label={group.title}>
+                    <h3>{group.title}</h3>
+                    {#each group.rows as item (item.id)}
+                        {@const name = propertyName(item)}
+                        {@const active = draft?.id === item.id}
+                        <ListRow
+                            title={name}
+                            selected={active}
+                            onclick={() => select(item)}
+                            buttonProps={{ role: "option", "aria-selected": active, disabled: busy,
+                                tabindex: active || selected < 0 && item.id === items[0]?.id ? 0 : -1,
+                                onkeydown: event => move(event, item.id) }}
+                        >
+                            <span class="ui-row-title">{name}</span>
+                            <span class="ui-row-description">{t(`attributeType.${item.type}`)}</span>
+                        </ListRow>
                     {/each}
                 </div>
-                <button class="text-button" disabled={isBuiltin(draft.id) && !editableBuiltinMetadata(draft.id)} onclick={addOption}>＋ 添加选项</button>
-            {/if}
-            <footer><button class="button primary" disabled={busy} onclick={() => apply(draft)}>保存定义</button>{#if !isBuiltin(draft.id)}<button class="button" disabled={busy} onclick={() => apply(null)}>删除属性</button>{/if}</footer>
-            {#if error}<p class="error">{message(error)}</p>{/if}
+            {:else}
+                <div class="empty">{t("attributes.noMatches")}</div>
+            {/each}
+        </div>
+    </div>
+    <Resizer
+        direction="vertical"
+        label={t("attributes.listWidth")}
+        origin={paneWidth}
+        min={minWidth}
+        max={maxWidth}
+        changeCB={value => onresize(Math.round(value))}
+    />
+    <div class="editor">
+        {#if draft}
+            <div class="fields">
+                <div class="field">
+                    <div class="label">{t("attributes.name")}</div>
+                    <Input
+                        label={t("attributes.name")}
+                        value={builtin ? propertyName(draft) : draft.name}
+                        disabled={builtin || busy}
+                        oninput={name => {
+                            if (draft) draft.name = name;
+                        }}
+                    />
+                </div>
+                <div class="field">
+                    <div class="label">{t("attributes.type")}</div>
+                    <Select
+                        label={t("attributes.type")}
+                        value={draft.type}
+                        options={typeOptions}
+                        disabled={builtin || busy}
+                        onchange={value => changeType(value as AttributeType)}
+                    />
+                </div>
+                {#if draft.type === "status" || draft.type === "select" || draft.type === "multiselect"}
+                    <div class="field">
+                        <div class="label">{t("attributes.options")}</div>
+                        <div class="options" bind:this={optionsRoot}>
+                            {#each draft.metadata.options ?? [] as option (option.id)}
+                                <div class="option">
+                                    <Input
+                                        label={t("attributes.optionName")}
+                                        value={editableOptions ? option.name : propertyOption(draft, option)}
+                                        disabled={busy || !editableOptions}
+                                        oninput={name => option.name = name}
+                                    />
+                                    {#if draft.type === "status"}
+                                        <Checkbox
+                                            label={t("attributes.complete")}
+                                            checked={option.group === "complete"}
+                                            disabled={busy || !editableOptions}
+                                            onchange={checked => option.group = checked ? "complete" : "incomplete"}
+                                        />
+                                    {/if}
+                                    <IconButton
+                                        icon="close"
+                                        label={t("attributes.removeOption")}
+                                        disabled={busy || !editableOptions || retainedOption(option.id)}
+                                        onclick={() => removeOption(option.id)}
+                                    />
+                                </div>
+                            {/each}
+                        </div>
+                        <TextButton text={t("attributes.addOption")} icon="add" disabled={busy || !editableOptions} onclick={addOption} />
+                    </div>
+                {/if}
+                {#if retyping && preserves}
+                    <div class="preview">
+                        {#if impact?.conversion}
+                            <AttributeConversion {impact} conversion={impact.conversion} />
+                        {:else if previewLoading}
+                            {t("attributes.conversionLoading")}
+                        {/if}
+                    </div>
+                {/if}
+                {#if previewChanged && !conversionOpen}<div class="preview">{t("attributes.conversionChanged")}</div>{/if}
+                <footer>
+                    <Button variant="primary" disabled={busy || previewLoading} onclick={() => apply(false)}>
+                        {t(retyping ? preserves ? "attributes.saveConversion" : "attributes.reviewConversion" : "attributes.save")}
+                    </Button>
+                    {#if !builtin}
+                        <Button variant="danger" disabled={busy} onclick={() => apply(true)}>{t("attributes.delete")}</Button>
+                    {/if}
+                </footer>
+                {#if error}<div class="error" role="alert">{message(error)}</div>{/if}
+            </div>
         {/if}
     </div>
-</section>
+</div>
+
+{#if conversionOpen && impact?.conversion}
+    <Dialog title={t("attributes.reviewConversion")} bind:open={conversionOpen} locked={busy} wide>
+        <div class="ui-dialog-body">
+            {#if previewChanged}<div class="preview-change">{t("attributes.conversionChanged")}</div>{/if}
+            <AttributeConversion {impact} conversion={impact.conversion} />
+            {#if error}<div class="error">{message(error)}</div>{/if}
+        </div>
+        <div class="ui-dialog-actions conversion-actions">
+            <Button disabled={busy} onclick={() => conversionOpen = false}>{t("attributes.cancelConversion")}</Button>
+            <Button variant="danger" disabled={busy} onclick={() => convert(false)}>{t("attributes.directConversion")}</Button>
+            <Button variant="primary" disabled={busy} onclick={() => convert(true)}>{t("attributes.backupConversion")}</Button>
+        </div>
+    </Dialog>
+{/if}
+
+
 <style>
-    .manager { display: flex; min-height: 100%; background: var(--c-paper); font-size: var(--font-body); }
-    nav { width: 230px; flex-shrink: 0; padding: 8px; border-right: var(--border-width) solid var(--c-line); }
-    h3 { font-size: var(--font-secondary); color: var(--c-muted); margin: 12px 0 4px; }
-    .definition { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; height: var(--panel-row-height); padding-inline: 4px; text-align: left; }
-    .definition span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .definition:hover, .active { background: var(--c-sage); }
-    small { color: var(--c-muted); white-space: nowrap; font-size: var(--font-secondary); }
-    .manager-body { flex: 1; min-width: 0; padding: 12px; }
-    label, .option, footer { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
-    label { min-height: var(--property-row-height); }
-    input, select { flex: 1; min-width: 0; height: var(--button-height); padding-inline: 6px; border: var(--border-width) solid var(--c-line); border-radius: var(--control-radius); background: var(--c-paper); color: inherit; font: inherit; }
-    .muted { color: var(--c-muted); font-size: var(--font-secondary); }
-    footer { margin-top: 12px; }
+    .manager {
+        display: flex;
+        height: 100%;
+        min-width: 0;
+        background: var(--ui-surface-window);
+        font-size: var(--ui-font-body);
+    }
+    .pane {
+        display: flex;
+        flex: none;
+        flex-direction: column;
+        min-height: 0;
+        min-width: 0;
+        background: var(--ui-surface-window);
+    }
+    .create {
+        display: flex;
+        flex-direction: column;
+        gap: var(--ui-space-2);
+        padding: var(--ui-space-3);
+    }
+    .empty {
+        padding: var(--ui-space-3);
+        color: var(--ui-text-secondary);
+    }
+    .create > :global(button.ui-control) {
+        align-self: flex-start;
+        max-width: 100%;
+    }
+    .definitions {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+    }
+    h3 {
+        padding-inline: var(--ui-space-3);
+        margin: var(--ui-space-3) 0 var(--ui-space-2);
+        color: var(--ui-text-secondary);
+        font-size: var(--ui-font-small);
+        font-weight: 600;
+    }
+    .definitions :global(.ui-row) {
+        display: flex;
+    }
+    .definitions :global(.ui-row-main) {
+        justify-content: space-between;
+    }
+    .definitions :global(.ui-row-description) {
+        max-width: 50%;
+    }
+    .editor {
+        flex: 1;
+        min-width: 0;
+        overflow: auto;
+    }
+    .fields {
+        max-width: var(--ui-editor-content-width);
+        padding: var(--ui-space-6);
+    }
+    .field + .field, footer {
+        margin-top: var(--ui-space-5);
+    }
+    .label {
+        margin-bottom: var(--ui-space-2);
+        font-weight: 600;
+    }
+    .field :global(.ui-field) {
+        width: min(24em, 100%);
+    }
+    .options {
+        display: grid;
+        gap: var(--ui-space-2);
+    }
+    .option {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: var(--ui-space-2);
+    }
+    .option :global(.ui-field) {
+        flex: 1 1 8em;
+    }
+    .option :global(.ui-check) {
+        flex: none;
+    }
+    .options:not(:empty) + :global(.ui-control) {
+        margin-top: var(--ui-space-2);
+    }
+    footer {
+        display: flex;
+        flex-wrap: wrap;
+        gap: var(--ui-space-3);
+    }
+    .error {
+        margin-top: var(--ui-space-2);
+        color: var(--ui-text-danger);
+        font-size: var(--ui-font-small);
+    }
+    .preview {
+        margin-top: var(--ui-space-5);
+        color: var(--ui-text-secondary);
+    }
+    .conversion-actions {
+        flex-wrap: wrap;
+    }
+    .preview-change {
+        margin-bottom: var(--ui-space-3);
+    }
 </style>
+
+
 <script lang="ts">
-    import { failure, message, type ErrorValue } from "../../i18n.svelte";
+    import { primaryModifier, otherModifier } from "../../keys";
     import { tick } from "svelte";
-    import { attributeTypes, type AttributeDefinition, type AttributeType } from "../../../shared/types/attributes";
+    import { attributeTypes, type AttributeDefinition, type AttributeImpact, type AttributeType } from "../../../shared/types/attributes";
     import { editableBuiltinMetadata, isBuiltin } from "../../../shared/attrs/builtins";
-    import { attributeLabels as labels } from "./attribute-labels";
-    import { convertMetadata } from "../../../shared/attrs/values";
-    import { define, writeFromTab } from "./state.svelte";
-    let { definitions, tabId }: { definitions: AttributeDefinition[]; tabId: string } = $props();
-    let draft = $state<AttributeDefinition | null>(null), busy = $state(false), error = $state<ErrorValue>("");
+    import { retainsValues } from "../../../shared/attrs/convert";
+    import { convertMetadata, validateDefinition } from "../../../shared/attrs/values";
+    import { attributeShortcuts, isComposingKey } from "../../../shared/content/commands";
+    import { LabloomError } from "../../../shared/failure";
+    import { t, failure, message, type ErrorValue } from "../../i18n.svelte";
+    import { copyData } from "../copyData";
+    import Button from "../base/Button.svelte";
+    import Checkbox from "../base/Checkbox.svelte";
+    import Dialog from "../base/Dialog.svelte";
+    import IconButton from "../base/IconButton.svelte";
+    import Input from "../base/Input.svelte";
+    import ListRow from "../base/ListRow.svelte";
+    import Select from "../base/Select.svelte";
+    import TextButton from "../base/TextButton.svelte";
+    import Resizer from "../utils/Resizer.svelte";
+    import { propertyName, propertyOption } from "./attributeLabels";
+    import { define } from "./confirmation.svelte";
+    import { write } from "./pageSessions";
+    import AttributeConversion from "./AttributeConversion.svelte";
+
+    type Props = {
+        definitions: AttributeDefinition[];
+        readDefinitions: () => Promise<AttributeDefinition[]>;
+        listWidth?: number;
+        onresize: (width: number) => void;
+    };
+
+    let { definitions, readDefinitions, listWidth, onresize }: Props = $props();
+
+    let draft = $state<AttributeDefinition | null>(null);
+    let origin = $state.raw<AttributeDefinition | null>(null);
+    let impact = $state.raw<AttributeImpact | null>(null);
+    let previewLoading = $state(false);
+    let previewChanged = $state(false);
+    let conversionOpen = $state(false);
+    let busy = $state(false);
+    let error = $state<ErrorValue>("");
+    let list: HTMLDivElement;
     let optionsRoot = $state<HTMLDivElement>();
+    let width = $state(0);
+    const minWidth = $derived(Math.min(144, Math.max(1, Math.floor(width * .4))));
+    const maxWidth = $derived(Math.max(minWidth, Math.floor(width * .7)));
+    const paneWidth = $derived(width ? Math.min(maxWidth, Math.max(minWidth, listWidth ?? 230)) : listWidth ?? 230);
+
+    let query = $state("");
+    const needle = $derived(query.trim().toLocaleLowerCase());
+    const matches = $derived(definitions.filter(item => !item.hidden && item.id !== "deleted"
+        && (!needle || propertyName(item).toLocaleLowerCase().includes(needle))));
+    const groups = $derived([
+        { title: t("attributes.builtins"), rows: matches.filter(item => isBuiltin(item.id)) },
+        { title: t("attributes.custom"), rows: matches.filter(item => !isBuiltin(item.id)) }
+    ].filter(group => group.rows.length));
+    const items = $derived(groups.flatMap(group => group.rows));
+    const selected = $derived(items.findIndex(item => item.id === draft?.id));
+    const typeOptions = $derived(attributeTypes.filter(type => type !== "recurrence" && type !== "repeat-rule" || draft?.type === type)
+        .map(value => ({ value, label: t(`attributeType.${value}`) })));
+    const builtin = $derived(!!draft && isBuiltin(draft.id));
+    const editableOptions = $derived(!!draft && (!isBuiltin(draft.id) || editableBuiltinMetadata(draft.id)));
+    const retyping = $derived(!!origin && !!draft && origin.type !== draft.type);
+    const preserves = $derived(!!origin && !!draft && retainsValues(origin.type, draft.type));
+
+    $effect(() => {
+        impact = null;
+        previewChanged = false;
+        previewLoading = false;
+        if (!retyping || !draft) return;
+        const value = copyData(draft);
+        try {
+            validateDefinition(value);
+        }
+        catch {
+            return;
+        }
+        let current = true;
+        previewLoading = true;
+        const timer = setTimeout(async () => {
+            try {
+                const result = await window.api.attributes.define(value.id, value, undefined, "preview");
+                if (current) updatePreview(result);
+            }
+            catch (problem) {
+                if (current) error = failure(problem);
+            }
+            finally {
+                if (current) previewLoading = false;
+            }
+        }, 180);
+        return () => {
+            current = false;
+            clearTimeout(timer);
+        };
+    });
+
     async function addOption(): Promise<void> {
         if (!draft) return;
-        draft.metadata.options = [...(draft.metadata.options ?? []), { id: crypto.randomUUID(), name: "" }];
+        draft.metadata.options = [...(draft.metadata.options ?? []), {
+            id: crypto.randomUUID(), name: "", ...(draft.type === "status" ? { group: "incomplete" as const } : {})
+        }];
         await tick();
-        optionsRoot?.querySelector<HTMLInputElement>(".option:last-of-type input")?.focus();
+        optionsRoot?.querySelector<HTMLInputElement>(".option:last-child input")?.focus();
     }
-    function select(id: string): void {
-        const value = definitions.find(item => item.id === id);
-        draft = value ? JSON.parse(JSON.stringify(value)) : null;
+
+    function select(value: AttributeDefinition): void {
+        if (draft?.id === value.id && (!error || error.kind !== "attribute-conversion-stale")) return;
+        origin = value;
+        draft = copyData(value);
         error = "";
     }
+
+    function move(event: KeyboardEvent, id: string): void {
+        if (event.defaultPrevented || isComposingKey(event) || primaryModifier(event) || event.altKey || otherModifier(event) || event.shiftKey) return;
+        const key = event.key;
+        if (key !== attributeShortcuts.previous && key !== attributeShortcuts.next) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const current = items.findIndex(item => item.id === id);
+        const next = Math.min(items.length - 1, Math.max(0, current + (key === attributeShortcuts.next ? 1 : -1)));
+        const item = items[next];
+        if (item) {
+            select(item);
+            list.querySelectorAll<HTMLButtonElement>(".ui-row-main")[next]?.focus();
+        }
+    }
+
     function create(): void {
-        draft = { id: `custom:${crypto.randomUUID()}`, type: "string", name: "新属性", metadata: {} };
+        origin = null;
+        draft = { id: `custom:${crypto.randomUUID()}`, type: "string", name: t("attributes.newName"), metadata: {} };
         error = "";
     }
-    async function apply(value: AttributeDefinition | null): Promise<void> {
+
+    function changeType(type: AttributeType): void {
+        if (!draft) return;
+        const metadata = convertMetadata(draft.type, type, draft.metadata);
+        if (origin?.type === "select" && type === "multiselect") {
+            const options = metadata.options ?? [];
+            metadata.options = [...options, ...(origin.metadata.options ?? []).filter(option => !options.some(next => next.id === option.id))];
+        }
+        draft = { ...draft, type, metadata };
+        error = "";
+    }
+
+    function retainedOption(id: string): boolean {
+        return retyping && preserves && origin?.type === "select" && !!origin.metadata.options?.some(option => option.id === id);
+    }
+
+    function removeOption(id: string): void {
+        if (draft?.metadata.options) draft.metadata.options = draft.metadata.options.filter(item => item.id !== id);
+    }
+
+    async function apply(remove: boolean): Promise<void> {
+        if (!draft || busy) return;
+        if (!remove && retyping) {
+            if (preserves && impact?.conversion) await convert(false);
+            else await reviewConversion();
+            return;
+        }
+        const id = draft.id, value = remove ? null : copyData(draft);
         busy = true;
+        error = "";
         try {
-            if (await writeFromTab(tabId, () => define(draft!.id, value ? JSON.parse(JSON.stringify(value)) : null, tabId))) {
+            if (!await write(() => define(id, value))) return;
+            if (remove) {
                 draft = null;
-                error = "";
+                origin = null;
+                return;
             }
+            await refresh(id);
         }
         catch (problem) {
             error = failure(problem);
@@ -84,5 +430,67 @@
         finally {
             busy = false;
         }
+    }
+
+    function updatePreview(result: AttributeImpact | null): void {
+        impact = result;
+        if (!result?.conversion) {
+            conversionOpen = false;
+            error = { kind: "attribute-conversion-stale" };
+            void readDefinitions().catch(problem => error = failure(problem));
+        }
+        else error = "";
+    }
+
+    async function reviewConversion(): Promise<void> {
+        if (!draft) return;
+        const value = copyData(draft);
+        busy = true;
+        error = "";
+        try {
+            validateDefinition(value);
+            if (!impact?.conversion) updatePreview(await write(() => window.api.attributes.define(value.id, value, undefined, "preview")));
+            if (impact?.conversion?.mode === "reset") conversionOpen = true;
+        }
+        catch (problem) {
+            error = failure(problem);
+        }
+        finally {
+            busy = false;
+        }
+    }
+
+    async function convert(backup: boolean): Promise<void> {
+        if (!draft || !impact?.conversion || busy) return;
+        const value = copyData(draft), token = impact.token;
+        busy = true;
+        error = "";
+        try {
+            const result = await write(() => window.api.attributes.define(value.id, value, token, backup ? "backup" : undefined));
+            if (result) {
+                previewChanged = true;
+                updatePreview(result);
+                if (result.conversion?.mode === "preserve") conversionOpen = false;
+                return;
+            }
+            conversionOpen = false;
+            await refresh(value.id);
+        }
+        catch (problem) {
+            error = failure(problem);
+        }
+        finally {
+            busy = false;
+        }
+    }
+
+    async function refresh(id: string): Promise<void> {
+        const saved = (await readDefinitions()).find(item => item.id === id);
+        if (!saved) throw new LabloomError({ kind: "attribute-missing" });
+        origin = saved;
+        draft = copyData(saved);
+        if (!propertyName(saved).toLocaleLowerCase().includes(needle)) query = "";
+        await tick();
+        if (selected >= 0) list?.querySelectorAll(".ui-row-main")[selected]?.scrollIntoView({ block: "nearest" });
     }
 </script>

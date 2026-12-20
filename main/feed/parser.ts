@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
+import { authorList } from "../../shared/papers/bibliography";
 import Parser from "rss-parser";
-import type { FeedEntry } from "../../shared/types/feed";
+import { type FeedEntry } from "../../shared/types/feed";
 import { feedURL } from "../../shared/utils/feed";
 import { anthropicSection, parseAnthropic } from "./anthropic";
 import { LabloomError, diagnostic, type FailureInfo } from "../../shared/failure";
@@ -18,6 +19,7 @@ type ExtraItem = {
 };
 
 export type FeedRequest = {
+    signal?: AbortSignal;
     url: string;
     /** Validators from the previous response, replayed verbatim. */
     etag?: string | null;
@@ -146,8 +148,8 @@ export async function parseFeed(xml: string, sourceURL: string): Promise<{ title
         if (item.id?.startsWith("http://arxiv.org/api/errors") || item.id?.startsWith("https://arxiv.org/api/errors")) {
             throw new FeedError({ kind: "feed-arxiv-query", diagnostic: item.summary }, false);
         }
-        const authors = item.atomAuthors?.flatMap(author => author.name ?? []).join(", ")
-            || item.creators?.join(", ") || item.creator || item.author || "";
+        const authors = authorList(item.atomAuthors?.flatMap(author => author.name ?? []) ?? [])
+            || authorList(item.creators ?? []) || item.creator || item.author || "";
         const encoded = item["content:encoded"];
         const body = (typeof encoded === "string" && encoded) || (atom && item.content) || "";
         const excerpt = atom ? typeof item.abstract === "string" ? item.abstract : "" : item.content ?? "";
@@ -197,7 +199,7 @@ export function parseJSONFeed(json: string, sourceURL: string): { title: string;
             title: title(item.title, summary),
             url,
             pdfURL: pdfURL(url, attachments, sourceURL),
-            authors: people.map(person => clean((person as { name?: unknown })?.name)).filter(Boolean).join(", "),
+            authors: authorList(people.map(person => clean((person as { name?: unknown })?.name))),
             summary,
             content: html,
             fullContent: Boolean(html || text),
@@ -278,7 +280,7 @@ async function download(request: FeedRequest, fetcher: Fetcher): Promise<FeedRes
     if (request.lastModified) headers["If-Modified-Since"] = request.lastModified;
     let response: Response;
     try {
-        response = await fetcher(url, { signal: AbortSignal.timeout(30000), credentials: "omit", headers });
+        response = await fetcher(url, { signal: request.signal ? AbortSignal.any([request.signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000), credentials: "omit", headers });
     }
     catch (error) {
         throw requestError(error);
@@ -332,13 +334,13 @@ export async function fetchFeed(request: FeedRequest, fetcher: Fetcher = fetch):
     if (host !== "arxiv.org" && !host.endsWith(".arxiv.org")) {
         const result = await download(request, fetcher);
         if (!result.entries) return result;
-        // Blog sources import their latest ten entries; an entry without an identifier is told apart by its address.
+        // An entry without an identifier is told apart by its address.
         const unique = [...new Map(result.entries.map(entry => [entry.externalId ?? entry.url ?? `${entry.title}\n${entry.publishedAt}`, entry])).values()];
-        return { ...result, entries: unique.sort((a, b) => (b.publishedAt ?? -Infinity) - (a.publishedAt ?? -Infinity)).slice(0, 10) };
+        return { ...result, entries: unique.sort((a, b) => (b.publishedAt ?? -Infinity) - (a.publishedAt ?? -Infinity)) };
     }
     // arXiv requests share one connection queue, at least three seconds apart.
     const queued = arxivQueue.then(async () => {
-        await delay(Math.max(0, nextArxivRequest - Date.now()));
+        await delay(Math.max(0, nextArxivRequest - Date.now()), undefined, { signal: request.signal });
         try {
             return await download(request, fetcher);
         }
@@ -346,6 +348,6 @@ export async function fetchFeed(request: FeedRequest, fetcher: Fetcher = fetch):
             nextArxivRequest = Date.now() + 3000;
         }
     });
-    arxivQueue = queued.catch(() => {});
+    arxivQueue = queued.catch(() => { });
     return queued;
 }

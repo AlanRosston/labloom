@@ -1,215 +1,182 @@
 <form onsubmit={submit}>
-    <h3>{source ? "编辑来源" : "添加来源"}</h3>
-    <label>
-        名称
-        <input bind:value={name} maxlength="200" placeholder="留空则使用来源自带的标题" disabled={pending} {@attach focus} />
-    </label>
-    <label>
-        添加方式
-        <select bind:value={kind} onchange={selectKind} disabled={pending}>
-            <option value="url">订阅地址或网站地址</option>
-            <option value="arxiv">arXiv 领域与关键词</option>
-            {#each blogs as blog (blog.url)}
-                <option value={blog.url}>{blog.name}</option>
-            {/each}
-        </select>
-    </label>
-    {#if kind === "url"}
-        <label>
-            订阅地址
-            <input bind:value={url} type="url" required maxlength="4096" placeholder="https://rss.arxiv.org/atom/cs.LG" disabled={pending} />
-        </label>
-        <p class="hint">支持 RSS、Atom 和 JSON Feed。填写网站首页时，会自动查找它提供的订阅地址。另外支持 Anthropic 的 News、Engineering 页面。博客来源每次获取最新 10 篇，已保存的文章和阅读状态会保留。</p>
-    {:else if kind === "arxiv"}
-        <label>
-            领域
-            <input bind:value={categories} placeholder="cs.AI, cs.LG, stat.ML" disabled={pending} />
-        </label>
-        <label>
-            关键词或短语
-            <input bind:value={keyword} maxlength="200" placeholder="例如：large language model" disabled={pending} />
-        </label>
-        <p class="hint">多个领域用逗号分隔，匹配其中任一领域。关键词按完整短语匹配标题或摘要。</p>
-        <p class="hint">仅填领域时订阅每日公告；填写关键词时获取最近提交的 10 篇匹配论文，之后刷新并累积保存。这里只获取来源返回的内容，不补齐全部历史。</p>
-        {#if address.url}
-            <p class="address">{address.url}</p>
+    {#if mode !== "schedule"}
+        <div class="field">
+            <label for={uid + "-name"}>{t("feed.sourceName")}</label>
+            <Input label={t("feed.sourceName")} bind:value={name} disabled={pending} inputProps={{ id: uid + "-name" }} />
+        </div>
+        <div class="field">
+            <span>{t("feed.sourceMethod")}</span>
+            <Select label={t("feed.sourceMethod")} options={methods} bind:value={kind} disabled={pending} onchange={selectKind} />
+        </div>
+        {#if kind === "url"}
+            <div class="field">
+                <label for={uid + "-url"}>{t("feed.address")}</label>
+                <Input
+                    label={t("feed.address")}
+                    type="url"
+                    bind:value={url}
+                    disabled={pending}
+                    invalid={!!address.error}
+                    inputProps={{ id: uid + "-url", required: true, "aria-describedby": uid + "-discover" }}
+                />
+                <div class="hint" id={uid + "-discover"}>{t("feed.discoverAddress")}</div>
+            </div>
+        {:else if kind === "arxiv"}
+            <div class="field">
+                <label for={uid + "-categories"}>{t("feed.arxivCategories")}</label>
+                <Input
+                    label={t("feed.arxivCategories")}
+                    bind:value={categories}
+                    disabled={pending}
+                    inputProps={{ id: uid + "-categories", "aria-describedby": uid + "-categories-rule" }}
+                />
+                <div class="hint" id={uid + "-categories-rule"}>{t("feed.arxivCategoriesRule")}</div>
+            </div>
+            <div class="field">
+                <label for={uid + "-phrase"}>{t("feed.arxivKeyword")}</label>
+                <Input
+                    label={t("feed.arxivKeyword")}
+                    bind:value={keyword}
+                    disabled={pending}
+                    inputProps={{ id: uid + "-phrase", "aria-describedby": uid + "-keyword-rule" }}
+                />
+                <div class="hint" id={uid + "-keyword-rule"}>{t("feed.arxivKeywordRule")}</div>
+            </div>
+        {/if}
+        {#if kind !== "url" && address.url}<div class="address">{address.url}</div>{/if}
+        {#if address.error}<div class="error" role="status">{message(address.error)}</div>{/if}
+        {#if source && address.url !== source.url}
+            <div class="hint">{t(mode === "resubscribe" ? "feed.differentSource" : "feed.changeHint")}</div>
         {/if}
     {:else}
-        <p class="address">{address.url}</p>
-        <p class="hint">每次获取最新 10 篇，已保存的文章和阅读状态会保留。</p>
+        <strong>{source?.name}</strong>
     {/if}
-    {#if address.error}
-        <p class="hint" role="status">{message(address.error)}</p>
+    {#if source && mode !== "resubscribe" && source.status !== "enabled"}
+        <div class="hint">{t(source.status === "paused" ? "feed.schedulePaused" : "feed.scheduleCancelled")}</div>
     {/if}
-    {#if source && address.url && address.url !== source.url}
-        <p class="hint">修改地址会保留此来源已保存的条目。</p>
-    {/if}
-    <label class="checkbox"><input type="checkbox" bind:checked={autoRefresh} disabled={pending} />自动刷新</label>
-    {#if autoRefresh}
-        <label>
-            刷新间隔
-            <select bind:value={intervalMinutes} disabled={pending}>
-                {#each intervals as minutes (minutes)}
-                    <option value={minutes}>{intervalLabel(minutes)}</option>
-                {/each}
-            </select>
-        </label>
-    {/if}
-    {#if error}
-        <p class="error" role="alert">{message(error)}</p>
-    {/if}
-    <div class="actions">
-        <button type="submit" disabled={pending || !address.url}>{pending ? "正在处理…" : "保存并校验来源"}</button>
-        <button type="button" disabled={pending} onclick={oncancel}>取消</button>
+    <Checkbox
+        label={t("feed.autoRefresh")}
+        checked={automatic}
+        onchange={value => autoRefresh = value}
+        disabled={pending}
+    />
+    <div class="field">
+        <span>{t("feed.interval")}</span>
+        <RefreshInterval minutes={minutes} oninput={value => intervalMinutes = value} disabled={pending} />
+    </div>
+    {#if error}<div class="error" role="alert">{message(error)}</div>{/if}
+    <div class="ui-dialog-actions">
+        <Button onclick={oncancel} disabled={pending}>{t("dialog.cancel")}</Button>
+        <Button type="submit" variant="primary" disabled={pending || !address.url || !validInterval} aria-busy={pending}>
+            {t(pending ? "feed.saving" : mode === "resubscribe" ? "feed.subscribe" : !source || source.url !== address.url ? "feed.validateAndSave" : "feed.save")}
+        </Button>
     </div>
 </form>
 
 
 <style>
     form {
-        padding: 24px;
-        border: 1.5px solid var(--c-ink);
-        box-shadow: var(--c-shadow);
-        border-radius: 10px;
-        background: var(--c-surface);
-    }
-    h3 {
-        margin: 0 0 12px;
-        font-size: 15px;
-    }
-    label {
         display: flex;
         flex-direction: column;
-        gap: 8px;
-        margin-bottom: 12px;
-        font-size: 13px;
+        gap: var(--ui-space-4);
+        padding-block-start: var(--ui-space-4);
     }
-    input, select {
-        width: 100%;
-        min-width: 0;
-        height: 38px;
-        padding-inline: 12px;
-        border: var(--border-width) solid var(--c-reader-input-border);
-        border-radius: 10px;
-        background: var(--c-surface);
-        color: inherit;
-        font: inherit;
+    .field {
+        display: flex;
+        flex-direction: column;
+        gap: var(--ui-space-4);
+        font-size: var(--ui-font-body);
     }
-    .checkbox {
-        flex-direction: row;
-        align-items: center;
+    .hint, .address, .error {
+        color: var(--ui-text-secondary);
+        font-size: var(--ui-font-small);
+        line-height: 1.4;
+        overflow-wrap: anywhere;
     }
-    input[type="checkbox"] {
-        width: auto;
-        height: auto;
-        margin: 0;
-        accent-color: var(--c-accent);
+    .address, .error {
+        user-select: text;
     }
     .error {
-        margin: 8px 0;
-        color: var(--c-reader-error-text);
-        font-size: 12px;
-        line-height: 1.6;
-        overflow-wrap: anywhere;
-        user-select: text;
+        color: var(--ui-danger);
     }
-    .hint, .address {
-        margin: 8px 0;
-        color: var(--c-reader-muted-text);
-        font-size: 12px;
-        line-height: 1.6;
+    .field :global(.ui-select) {
+        justify-content: space-between;
     }
-    .address {
-        overflow-wrap: anywhere;
-        user-select: text;
-    }
-    input::placeholder {
-        color: var(--c-search-placeholder);
-    }
-    .actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-        margin-top: 12px;
-    }
-    button {
-        box-sizing: border-box;
-        min-height: 36px;
-        padding: 8px 13px;
-        border: var(--border-width) solid var(--c-reader-input-border);
-        border-radius: 10px;
-        background: var(--c-surface);
-        color: inherit;
-        font: inherit;
-    }
-    button[type="submit"] {
-        background: var(--c-gold);
-        border-color: var(--c-ink);
-        font-weight: 800;
-    }
-    button:hover:not(:disabled) {
-        background: var(--c-surface-hover);
-    }
-    button:disabled, input:disabled, select:disabled {
-        opacity: .4;
-        cursor: default;
-    }
-    button:focus-visible, input:focus-visible, select:focus-visible {
-        outline: var(--focus-width) solid var(--c-border-focus);
-        outline-offset: var(--focus-offset);
+    .ui-dialog-actions {
+        margin-block-start: 0;
     }
 </style>
 
 
 <script lang="ts">
     import { untrack } from "svelte";
-    import { feedIntervals, type FeedSource, type FeedSourceInput } from "../../../shared/types/feed";
+    import { definitions } from "../../../shared/settings/definitions";
+    import { values } from "../layout/preferences.svelte";
+    import { type FeedSource, type FeedSourceInput } from "../../../shared/types/feed";
     import { arxivURL, feedURL } from "../../../shared/utils/feed";
-    import { intervalLabel } from "./labels";
-    import { message, failure, type ErrorValue } from "../../i18n.svelte";
+    import { failure, message, t, type ErrorValue } from "../../i18n.svelte";
+    import Button from "../base/Button.svelte";
+    import Checkbox from "../base/Checkbox.svelte";
+    import Input from "../base/Input.svelte";
+    import Select from "../base/Select.svelte";
+    import RefreshInterval from "./RefreshInterval.svelte";
 
-    let { source, pending, error = "", onsave, oncancel }: {
+    type Props = {
         source?: FeedSource;
+        cancelledSources: FeedSource[];
+        mode: "edit" | "schedule" | "resubscribe";
         pending: boolean;
         error?: ErrorValue;
         onsave: (input: FeedSourceInput) => Promise<void>;
         oncancel: () => void;
-    } = $props();
+    };
 
+    let { source, cancelledSources, mode, pending, error = "", onsave, oncancel }: Props = $props();
+
+    const uid = $props.id();
     const blogs = [
         { name: "OpenAI News", url: "https://openai.com/news/rss.xml" },
         { name: "Anthropic News", url: "https://www.anthropic.com/news" },
         { name: "Anthropic Engineering", url: "https://www.anthropic.com/engineering" }
     ];
+    const methods = $derived([
+        { value: "url", label: t("feed.urlMethod") },
+        { value: "arxiv", label: t("feed.arxivMethod") },
+        ...blogs.map(blog => ({ value: blog.url, label: blog.name }))
+    ]);
     let name = $state(untrack(() => source?.name ?? ""));
     let url = $state(untrack(() => source?.url ?? ""));
     let kind = $state(untrack(() => blogs.find(blog => blog.url === source?.url)?.url ?? "url"));
     let categories = $state("");
     let keyword = $state("");
-    let autoRefresh = $state(untrack(() => source?.autoRefresh ?? true));
-    let intervalMinutes = $state<number>(untrack(() => source?.intervalMinutes ?? feedIntervals.default));
-    // A saved interval outside the presets stays selectable.
-    const intervals = $derived([...new Set([15, 30, 60, 120, 180, 360, 720, 1440, intervalMinutes])].sort((a, b) => a - b));
+    let autoRefresh = $state<boolean>();
+    let intervalMinutes = $state<number>();
+    // Adding a cancelled address from the toolbar should offer its saved settings, too.
+    const previous = $derived(source ?? cancelledSources.find(row => row.url === address.url));
+    const automatic = $derived(autoRefresh ?? previous?.autoRefresh ?? true);
+    const minutes = $derived(intervalMinutes ?? previous?.intervalMinutes ?? values.feed.intervalMinutes);
+    const validInterval = $derived(definitions.feed.intervalMinutes.valid(minutes));
     const address = $derived.by(() => {
+        if (kind === "url" && !url.trim() || kind === "arxiv" && !categories.trim() && !keyword.trim()) return { url: "", error: "" };
         try {
             return { url: kind === "arxiv" ? arxivURL(categories, keyword) : feedURL(kind === "url" ? url : kind), error: "" };
         }
-        catch (error) {
-            return { url: "", error: failure(error) };
+        catch (cause) {
+            return { url: "", error: failure(cause) };
         }
     });
 
-    function selectKind(event: Event): void {
-        const blog = blogs.find(blog => blog.url === (event.currentTarget as HTMLSelectElement).value);
-        if (blog && (!name.trim() || blogs.some(blog => blog.name === name))) name = blog.name;
+    function selectKind(value: string): void {
+        const blog = blogs.find(blog => blog.url === value);
+        if (blog && (!name.trim() || blogs.some(entry => entry.name === name))) name = blog.name;
     }
-
     async function submit(event: SubmitEvent): Promise<void> {
         event.preventDefault();
-        if (!pending && address.url) await onsave({ id: source?.id, name, url: address.url, autoRefresh, intervalMinutes });
-    }
-
-    function focus(element: HTMLElement): void {
-        element.focus();
+        if (pending || !address.url || !validInterval) return;
+        const target = mode === "resubscribe" ? undefined : source;
+        await onsave({
+            id: target?.id, revision: target?.revision, mode: mode === "schedule" ? "schedule" : undefined,
+            name, url: address.url, autoRefresh: automatic, intervalMinutes: minutes
+        });
     }
 </script>
