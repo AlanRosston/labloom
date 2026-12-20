@@ -31,7 +31,8 @@
 ### 1.4 参考资料
 
 - 《知织（Labloom）需求规格说明书》1.3 版（OOA 分析文档，LB-SE-SRS-0001）
-- 《知织（Labloom）系统概要设计说明书》1.2 版（LB-SDD-0001）
+- 《知织（Labloom）系统概要设计说明书》（上游主仓库参考版，LB-SDD-0001，course_docs/2 系统概要设计/）
+- 《Feed 实现说明》（docs/Feed实现说明.md）
 - 《软件工程——实践者的研究方法》
 - UML 2.5 规范
 - 《J2EE 核心模式》——DAO 模式
@@ -573,6 +574,8 @@
 - `editSource(sourceId: UUID, name: String, url: String): Result<FeedSource>`
 - `removeSource(sourceId: UUID): Result<Void>`
 
+说明：在界面实现（`SourceForm.svelte`）中，用户通过“arXiv 领域与关键词”或直接输入地址添加／修改订阅源时，`SourceUI` 先调用共享纯函数构件 `arxivURL(categories, keyword)`（位于 `shared/utils/feed.ts`）或 `feedURL(value, base?)` 构造并规范化订阅地址，校验通过后再调用 `SourceController.addSource`／`updateSource` 提交；该纯函数构件的详细白盒与黑盒验证见《知织（Labloom）单元测试说明书》（`LB-TS-UNIT-001`）。
+
 #### 4.1.3 IFeedUI
 
 - `refreshFeed(sourceId: UUID): Result<RefreshSummary>`
@@ -946,6 +949,8 @@
 5. 若获取或解析失败：
     * 返回 Result(success=false, code=NETWORK_TIMEOUT／NETWORK_FAILED／FEED_INVALID)，界面保留输入。
 6. 返回结果。
+
+注：对于 arXiv 领域与关键词订阅方式，`SourceUI` 在调用本接口前先通过共享纯函数 `arxivURL(categories, keyword)`（及 `feedURL` 规范化辅助函数）完成领域格式与查询语法校验并生成标准订阅地址，再以 `input.url` 传入本流程执行查重与联网抓取验证。
 
 #### 5.3.5 SourceController.updateSource
 
